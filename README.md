@@ -267,7 +267,7 @@ GET /rest/getScanStatus.view?u=…&t=…&s=…
 
 ## Supported endpoints
 
-tinysonic implements 55 of the OpenSubsonic endpoints. The full list, and the
+tinysonic implements 56 of the OpenSubsonic endpoints. The full list, and the
 endpoints that are not implemented, is in
 [`docs/opensubsonic-endpoints.md`](docs/opensubsonic-endpoints.md). Both
 `.view`-suffixed and plain paths are accepted, on both `GET` and `POST`. Responses are JSON with the Subsonic
@@ -353,7 +353,7 @@ endpoint; token auth (`t` with `s`) gets error 41.
 header `Prefer: tinysonic-minimal` (RFC 7240), objects omit optional fields that
 are constant, duplicated or derivable: songs drop `parent`, `isVideo`, `type`,
 `coverArt`, `path` and `suffix`; albums drop `title` (same as `name`) and
-`coverArt`; artists drop `coverArt`. `replayGain`, `bpm`, `tinysonicMeter`, `tinysonicTempo`, `playCount` and `played` stay. Cover art ids follow a fixed rule: an
+`coverArt`; artists drop `coverArt`. `replayGain`, `bpm`, `tinysonicMeter`, `tinysonicTempo`, `playCount`, `played`, `userRating` and `userBpm` stay. Cover art ids follow a fixed rule: an
 album's or artist's is its `id`, a song's is its `albumId`. Required fields
 (`id`, `isDir`, `title` on songs, `albumCount`, …), `mediaType` and all data
 fields (`tinysonicTags`, …) always stay, and folder browsing keeps `parent`.
@@ -443,6 +443,16 @@ negotiated (#182).
 unrated). A rating is personal and is never shared. It is not the dancing
 shoes value, which stays on DanceBrainz. Only songs can be rated. Albums and
 artists are refused as not found. (#140)
+
+### Personal BPM
+
+`setUserBpm` (`id`, `bpm`) stores the caller's own tempo for a song; `bpm` is a
+whole number from 20 to 300, and 0 removes it. Songs carry the value as
+`userBpm` (absent when none is stored). It is personal and never shared, and it
+survives rescans and analysis because it is kept apart from the library's
+`bpm`, which still comes from tags and analysis tools. DanceSonic uses it for
+the playback target when a listener taps the rhythm. Only songs are accepted;
+albums and artists are refused as not found.
 
 ### Play counts
 

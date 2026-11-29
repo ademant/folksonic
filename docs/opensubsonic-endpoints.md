@@ -16,7 +16,7 @@ pages with the matching offset parameter.
 
 Endpoints that change state (`startScan`, `scrobble`, `updateNowPlaying`,
 `createPlaylist`, `updatePlaylist`, `deletePlaylist`, `star`, `unstar`,
-`setRating`, `createBookmark`, `deleteBookmark`, `savePlayQueue`,
+`setRating`, `setUserBpm`, `createBookmark`, `deleteBookmark`, `savePlayQueue`,
 `savePlayQueueByIndex`) take `POST`, and `GET` as the compatibility alias
 nearly every Subsonic client uses. Other endpoints also take `HEAD`. Any
 other method, and `HEAD` on an endpoint that changes state, gets HTTP 405
@@ -30,13 +30,14 @@ Optional fields without a value are omitted rather than sent as `null`.
 Songs carry the standard `replayGain` object and `bpm` field when the files
 have the values (BPM can also be calculated on the library page). They also
 carry `playCount` (0 when the caller has no plays) and, once there is one,
-`played`: the caller's own plays, counted by `scrobble`. See the README's
-"Play counts".
+`played`: the caller's own plays, counted by `scrobble`. A song also carries
+`userBpm` when the caller stored one with `setUserBpm`; it is personal and is
+not the library's `bpm`. See the README's "Play counts" and "Personal BPM".
 Song `path` is relative to its music directory, `created` is when a file was
 first added, and `getAlbumList2?type=newest` sorts by that date. See the
 README's "Response conventions".
 
-## Implemented (55)
+## Implemented (56)
 
 Endpoints marked *stub* return the expected shape with minimal content. They
 make no Last.fm or other external lookups.
@@ -91,6 +92,9 @@ make no Last.fm or other external lookups.
 
 **Personal rating** (0 to 5, separate from stars and from shoes; #140)
 - `setRating` (0 removes the rating; songs only, so id must be a song)
+
+**Personal BPM** (one per user and song, separate from the library tempo)
+- `setUserBpm` (20 to 300, or 0 removes it; songs only, so id must be a song)
 
 **Bookmarks** (one per user and song)
 - `getBookmarks`, `createBookmark`, `deleteBookmark`
@@ -188,6 +192,7 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 | `tinysonicMinimal` v1 | `Prefer: tinysonic-minimal` removes optional derivable fields. Song: `parent` (kept in folder browsing), `isVideo`, `type`, `coverArt`, `path`, `suffix`. Album: `title`, `coverArt`. Artist: `coverArt`. Response header `Preference-Applied: tinysonic-minimal`; `Vary: Prefer` on all JSON responses. |
 | `tinysonicLibraryChanges` v1 | Endpoint `getLibraryChanges?since=<ms>`: ids of artists, albums, songs, playlists and starred items changed since `since` (`{id, updated}`), and `deleted` tombstones (`{type, id, deleted}`), kept 90 days. `full: true` when `since` is missing or older than the floor, or the library was reset. `size` and `cursor` page one snapshot. Playlists and starred items are per account. `serverTime` lags the clock by 2 s. |
 | `userRating` (songs) | The caller's own star rating, 1 to 5, set with `setRating`. Absent when unrated. It is personal and not shared; it is not the dancing shoes value, which stays on DanceBrainz. |
+| `userBpm` (songs) | The caller's own tapped tempo, 20 to 300, set with `setUserBpm`. Absent when none is stored. It is personal and not shared; the library's `bpm` still comes from tags and analysis. |
 | `tinysonicMeter` v1 | `tinysonicMeter` on songs: the text of the `METER` / `TIME_SIGNATURE` / `TIMESIGNATURE` tag, e.g. `3/4`. Kept in minimal mode. |
 | `tinysonicTempo` v1 | `tinysonicTempo` on songs, each key only when known: `confidence` (0–1, of a calculated `bpm`), `barsPerMin`, `barPulses`. Ignore unknown keys; new ones raise the version. Kept in minimal mode. |
 | `tinysonicSongTags` v1 | `tinysonicTags` on songs, when `song_tags` is configured. |

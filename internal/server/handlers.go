@@ -192,6 +192,9 @@ func (st *State) songToChild(s models.Song, plays playStats) J {
 	if p.Rating > 0 {
 		out["userRating"] = p.Rating // the caller's star rating, set by setRating (#140); absent when unrated
 	}
+	if p.BPM > 0 {
+		out["userBpm"] = p.BPM // the caller's tapped tempo, set by setUserBpm; absent when none is stored
+	}
 	if s.Tags.Valid {
 		var tags map[string][]string
 		if json.Unmarshal([]byte(s.Tags.String), &tags) == nil && len(tags) > 0 {
