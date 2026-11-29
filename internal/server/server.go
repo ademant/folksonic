@@ -589,6 +589,9 @@ func (s *State) routes() http.Handler {
 	register("setRating", s.SetRating)
 	register("unstar", s.Unstar)
 
+	// Personal BPM
+	register("setUserBpm", s.SetUserBpm)
+
 	// Artist / album info stubs
 	register("getArtistInfo", s.GetArtistInfo)
 	register("getArtistInfo2", s.GetArtistInfo2)

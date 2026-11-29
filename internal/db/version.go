@@ -38,6 +38,7 @@ var migrations = []migration{
 	{"session activity and labels", migrateSessionActivity},
 	{"covering index for album figures", migrateAlbumStatsIndex},
 	{"files the scanner could not read", migrateScanFailures},
+	{"personal song BPM", migrateUserBpms},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio
@@ -362,5 +363,19 @@ func migrateSessionActivity(tx *sql.Tx) error {
 // in the server's albumCols read the index only, not the song rows.
 func migrateAlbumStatsIndex(tx *sql.Tx) error {
 	_, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_songs_album_stats ON songs(album_id, duration_ms, created_at)")
+	return err
+}
+
+// migrateUserBpms adds one caller-owned BPM override per song. It is separate
+// from songs.bpm, which belongs to the scan and to analysis, so a rescan or a
+// recalculation cannot replace a value the listener tapped. The table is
+// created only when missing, so the step is idempotent.
+func migrateUserBpms(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS user_bpms (
+		user_id   INTEGER REFERENCES users(id) ON DELETE CASCADE,
+		song_id   TEXT NOT NULL,
+		bpm       INTEGER NOT NULL CHECK (bpm BETWEEN 20 AND 300),
+		PRIMARY KEY (user_id, song_id)
+	)`)
 	return err
 }

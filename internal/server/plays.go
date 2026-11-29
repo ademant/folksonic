@@ -40,6 +40,8 @@ type playStat struct {
 	LastMs int64
 	// Rating is the caller's star rating (1 to 5, #140), 0 when unrated.
 	Rating int64
+	// BPM is the caller's own tapped tempo, 0 when there is none.
+	BPM int64
 }
 
 // playStats maps a song ID to the caller's count. A song without plays is
@@ -98,7 +100,29 @@ func repoPlayCounts(ctx context.Context, db *sql.DB, userID int64, ids []any) (p
 		p.Rating = rating
 		out[id] = p
 	}
-	return out, rated.Err()
+	if err := rated.Err(); err != nil {
+		return nil, err
+	}
+	// A song can have a personal BPM without plays or a rating, so it gets its
+	// own query too.
+	bpms, err := db.QueryContext(ctx,
+		"SELECT song_id, bpm FROM user_bpms "+
+			"WHERE user_id = ? AND song_id IN ("+placeholders(len(ids))+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer bpms.Close()
+	for bpms.Next() {
+		var id string
+		var bpm int64
+		if err := bpms.Scan(&id, &bpm); err != nil {
+			return nil, err
+		}
+		p := out[id]
+		p.BPM = bpm
+		out[id] = p
+	}
+	return out, bpms.Err()
 }
 
 // repoRecordPlay counts one play of songID for userID at playedMs. keyMs is

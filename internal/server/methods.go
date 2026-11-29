@@ -20,6 +20,7 @@ var restMutations = map[string]bool{
 	"star":                 true,
 	"unstar":               true,
 	"setRating":            true,
+	"setUserBpm":           true,
 	"createBookmark":       true,
 	"deleteBookmark":       true,
 	"savePlayQueue":        true,
