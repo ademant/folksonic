@@ -287,7 +287,7 @@ without a manual rescan.
 **OpenSubsonic** — responses carry `"openSubsonic": true`.
 `getOpenSubsonicExtensions` lists the extensions the server implements:
 `apiKeyAuthentication`, `formPost`, `indexBasedQueue`, the vendor extensions `tinysonicPaging`,
-`tinysonicLibraryInfo`, `tinysonicLibraryChanges`, `tinysonicMinimal`, `tinysonicMeter`, `tinysonicTempo` and `tinysonicStreamUrl` (below), plus `tinysonicSongTags`
+`tinysonicLibraryInfo`, `tinysonicLibraryChanges`, `tinysonicMinimal`, `tinysonicMeter`, `tinysonicTempo`, `tinysonicStreamUrl` and `tinysonicUserBpmPattern` (below), plus `tinysonicSongTags`
 when `song_tags` is set. It needs no sign-in.
 
 **Song tags (vendor extension `tinysonicSongTags`)** — with `song_tags` set,
@@ -353,7 +353,7 @@ endpoint; token auth (`t` with `s`) gets error 41.
 header `Prefer: tinysonic-minimal` (RFC 7240), objects omit optional fields that
 are constant, duplicated or derivable: songs drop `parent`, `isVideo`, `type`,
 `coverArt`, `path` and `suffix`; albums drop `title` (same as `name`) and
-`coverArt`; artists drop `coverArt`. `replayGain`, `bpm`, `tinysonicMeter`, `tinysonicTempo`, `playCount`, `played`, `userRating` and `userBpm` stay. Cover art ids follow a fixed rule: an
+`coverArt`; artists drop `coverArt`. `replayGain`, `bpm`, `tinysonicMeter`, `tinysonicTempo`, `playCount`, `played`, `userRating`, `userBpm` and `userBpmPattern` stay. Cover art ids follow a fixed rule: an
 album's or artist's is its `id`, a song's is its `albumId`. Required fields
 (`id`, `isDir`, `title` on songs, `albumCount`, …), `mediaType` and all data
 fields (`tinysonicTags`, …) always stay, and folder browsing keeps `parent`.
@@ -446,12 +446,30 @@ artists are refused as not found. (#140)
 
 ### Personal BPM
 
-`setUserBpm` (`id`, `bpm`, optional `deviation`) stores the caller's own tempo
-for a song; `bpm` is a whole number from 20 to 300, and 0 removes both values.
-`deviation` is the spread of the taps behind that tempo, a number from 0 to
-300 in BPM; an omitted value clears an older spread, while an explicit 0 is
-stored. Songs carry the values as `userBpm` and `userBpmDeviation` (each absent
-when none is stored). They are personal and never shared, and they survive
+`setUserBpm` (`id`, `bpm`, optional `deviation`, optional tap pattern) stores
+the caller's own tempo for a song; `bpm` is a whole number from 20 to 300, and 0
+removes all values. `deviation` is the spread of the taps behind that tempo, a
+number from 0 to 300 in BPM; an omitted value clears an older spread, while an
+explicit 0 is stored. Songs carry the values as `userBpm` and
+`userBpmDeviation` (each absent when none is stored).
+
+The tap pattern describes the bar the listener tapped, for example beats 1 and
+3 of a 3/4 bar. It is advertised as the vendor extension
+`tinysonicUserBpmPattern` (version 1), so clients check for it first. Four
+parameters come together or not at all: `beatsPerBar` (2 to 12), `tapped` (the
+tapped beats, comma-separated, ascending, starting with 1, each at most
+`beatsPerBar`, at least two), `positions` (one per tapped beat after the first,
+ascending, each strictly between 0 and 1, the fraction of the bar where that
+beat falls) and `positionDeviations` (one per position, from 0 to 0.5). Partial
+or inconsistent input is refused with error code 10 and changes nothing. An
+omitted pattern clears a stored one. Songs then carry it as `userBpmPattern`:
+
+```json
+"userBpmPattern": {"beatsPerBar": 3, "tapped": [1, 3], "positions": [0.62], "positionDeviations": [0.02]}
+```
+
+`bpm` stays the tempo of the beat, not of the bar. Beat positions within the
+audio are not derived here; the pattern only describes the bar. They are personal and never shared, and they survive
 rescans and analysis because they are kept apart from the library's `bpm`,
 which still comes from tags and analysis tools. DanceSonic uses `userBpm` for
 the playback target when a listener taps the rhythm and shows the deviation

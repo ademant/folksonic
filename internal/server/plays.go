@@ -44,6 +44,8 @@ type playStat struct {
 	BPM int64
 	// Deviation is the spread of the taps behind BPM, null for older values.
 	Deviation sql.NullFloat64
+	// Pattern is the bar shape of those taps (#228), nil when none is stored.
+	Pattern *userBpmPattern
 }
 
 // playStats maps a song ID to the caller's count. A song without plays is
@@ -108,7 +110,7 @@ func repoPlayCounts(ctx context.Context, db *sql.DB, userID int64, ids []any) (p
 	// A song can have a personal BPM without plays or a rating, so it gets its
 	// own query too.
 	bpms, err := db.QueryContext(ctx,
-		"SELECT song_id, bpm, deviation FROM user_bpms "+
+		"SELECT song_id, bpm, deviation, beats_per_bar, tapped, positions, position_deviations FROM user_bpms "+
 			"WHERE user_id = ? AND song_id IN ("+placeholders(len(ids))+")", args...)
 	if err != nil {
 		return nil, err
@@ -118,12 +120,15 @@ func repoPlayCounts(ctx context.Context, db *sql.DB, userID int64, ids []any) (p
 		var id string
 		var bpm int64
 		var deviation sql.NullFloat64
-		if err := bpms.Scan(&id, &bpm, &deviation); err != nil {
+		var beats sql.NullInt64
+		var tapped, positions, deviations sql.NullString
+		if err := bpms.Scan(&id, &bpm, &deviation, &beats, &tapped, &positions, &deviations); err != nil {
 			return nil, err
 		}
 		p := out[id]
 		p.BPM = bpm
 		p.Deviation = deviation
+		p.Pattern = decodeUserBpmPattern(beats, tapped, positions, deviations)
 		out[id] = p
 	}
 	return out, bpms.Err()
