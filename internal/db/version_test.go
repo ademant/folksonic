@@ -198,3 +198,47 @@ func TestCacheSizeIsApplied(t *testing.T) {
 		t.Fatalf("cache_size %d, want %d (6 MiB in KiB)", v, -6*1024)
 	}
 }
+
+// An old personal BPM gains four nullable pattern columns, a second run of the
+// step leaves them alone, and a stored pattern is checked by SQLite (#228).
+func TestUserBpmPatternMigration(t *testing.T) {
+	d, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Exec(`CREATE TABLE user_bpms (
+		user_id INTEGER, song_id TEXT NOT NULL, bpm INTEGER NOT NULL, deviation REAL,
+		PRIMARY KEY (user_id, song_id)
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec("INSERT INTO user_bpms (user_id, song_id, bpm, deviation) VALUES (1, 'so-1', 124, 3.5)"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		tx, err := d.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migrateUserBpmPatterns(tx); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var bpm int
+	var beats sql.NullInt64
+	var tapped sql.NullString
+	if err := d.QueryRow("SELECT bpm, beats_per_bar, tapped FROM user_bpms WHERE song_id = 'so-1'").Scan(&bpm, &beats, &tapped); err != nil {
+		t.Fatal(err)
+	}
+	if bpm != 124 || beats.Valid || tapped.Valid {
+		t.Fatalf("old BPM after migration: bpm=%d beats=%v tapped=%v", bpm, beats, tapped)
+	}
+	if _, err := d.Exec("INSERT INTO user_bpms (user_id, song_id, bpm, beats_per_bar) VALUES (1, 'so-2', 124, 13)"); err == nil {
+		t.Fatal("out-of-range beats_per_bar was accepted")
+	}
+}

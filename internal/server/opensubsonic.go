@@ -27,6 +27,8 @@ func (s *State) GetOpenSubsonicExtensions(w http.ResponseWriter, r *http.Request
 	list := append([]J{}, baseOpenSubsonicExtensions...)
 	// Vendor extension: GET /api/stream-url mints signed stream URLs, see streamurl.go.
 	list = append(list, J{"name": "tinysonicStreamUrl", "versions": []int{1}})
+	// Vendor extension: setUserBpm takes a tap pattern and songs carry it as userBpmPattern (#228).
+	list = append(list, J{"name": "tinysonicUserBpmPattern", "versions": []int{1}})
 	if len(s.SongTags) > 0 {
 		// Vendor extension: song responses carry tinysonicTags, see songToChild.
 		list = append(list, J{"name": "tinysonicSongTags", "versions": []int{1}})

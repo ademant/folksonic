@@ -40,6 +40,7 @@ var migrations = []migration{
 	{"files the scanner could not read", migrateScanFailures},
 	{"personal song BPM", migrateUserBpms},
 	{"tap spread with personal song BPM", migrateUserBpmDeviations},
+	{"tap pattern with personal song BPM", migrateUserBpmPatterns},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio
@@ -394,4 +395,33 @@ func migrateUserBpmDeviations(tx *sql.Tx) error {
 	}
 	_, err := tx.Exec("ALTER TABLE user_bpms ADD COLUMN deviation REAL CHECK (deviation IS NULL OR deviation BETWEEN 0 AND 300)")
 	return err
+}
+
+// migrateUserBpmPatterns adds the bar shape of the taps behind a personal BPM
+// (#228): the beats in the bar, the tapped beats and where each one falls. The
+// three lists are comma-separated text. SQLite cannot add a table-level CHECK
+// through ALTER, so the rule that the four columns are set together is kept by
+// the server, which writes them in one statement. Each column is added only
+// when missing, so the step is idempotent.
+func migrateUserBpmPatterns(tx *sql.Tx) error {
+	columns := []string{
+		"beats_per_bar INTEGER CHECK (beats_per_bar IS NULL OR beats_per_bar BETWEEN 2 AND 12)",
+		"tapped TEXT",
+		"positions TEXT",
+		"position_deviations TEXT",
+	}
+	for _, def := range columns {
+		name := strings.Fields(def)[0]
+		var n int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM pragma_table_info('user_bpms') WHERE name = ?", name).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := tx.Exec("ALTER TABLE user_bpms ADD COLUMN " + def); err != nil {
+			return err
+		}
+	}
+	return nil
 }
