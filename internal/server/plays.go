@@ -42,6 +42,8 @@ type playStat struct {
 	Rating int64
 	// BPM is the caller's own tapped tempo, 0 when there is none.
 	BPM int64
+	// Deviation is the spread of the taps behind BPM, null for older values.
+	Deviation sql.NullFloat64
 }
 
 // playStats maps a song ID to the caller's count. A song without plays is
@@ -106,7 +108,7 @@ func repoPlayCounts(ctx context.Context, db *sql.DB, userID int64, ids []any) (p
 	// A song can have a personal BPM without plays or a rating, so it gets its
 	// own query too.
 	bpms, err := db.QueryContext(ctx,
-		"SELECT song_id, bpm FROM user_bpms "+
+		"SELECT song_id, bpm, deviation FROM user_bpms "+
 			"WHERE user_id = ? AND song_id IN ("+placeholders(len(ids))+")", args...)
 	if err != nil {
 		return nil, err
@@ -115,11 +117,13 @@ func repoPlayCounts(ctx context.Context, db *sql.DB, userID int64, ids []any) (p
 	for bpms.Next() {
 		var id string
 		var bpm int64
-		if err := bpms.Scan(&id, &bpm); err != nil {
+		var deviation sql.NullFloat64
+		if err := bpms.Scan(&id, &bpm, &deviation); err != nil {
 			return nil, err
 		}
 		p := out[id]
 		p.BPM = bpm
+		p.Deviation = deviation
 		out[id] = p
 	}
 	return out, bpms.Err()

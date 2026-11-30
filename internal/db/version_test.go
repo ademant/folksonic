@@ -46,6 +46,49 @@ func TestFreshAndOldDatabasesReachTheSameVersion(t *testing.T) {
 	}
 }
 
+// An old personal BPM gains a nullable spread, and a second run of the step
+// leaves it alone (#226).
+func TestUserBpmDeviationMigration(t *testing.T) {
+	d, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Exec(`CREATE TABLE user_bpms (
+		user_id INTEGER, song_id TEXT NOT NULL, bpm INTEGER NOT NULL,
+		PRIMARY KEY (user_id, song_id)
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec("INSERT INTO user_bpms (user_id, song_id, bpm) VALUES (1, 'so-1', 124)"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		tx, err := d.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migrateUserBpmDeviations(tx); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var bpm int
+	var deviation sql.NullFloat64
+	if err := d.QueryRow("SELECT bpm, deviation FROM user_bpms WHERE song_id = 'so-1'").Scan(&bpm, &deviation); err != nil {
+		t.Fatal(err)
+	}
+	if bpm != 124 || deviation.Valid {
+		t.Fatalf("old BPM after migration: bpm=%d deviation=%v", bpm, deviation)
+	}
+	if _, err := d.Exec("INSERT INTO user_bpms (user_id, song_id, bpm, deviation) VALUES (1, 'so-2', 124, 301)"); err == nil {
+		t.Fatal("out-of-range deviation was accepted")
+	}
+}
+
 // A step that fails midway leaves the previous version and none of its
 // changes (#115).
 func TestFailedMigrationLeavesPreviousVersion(t *testing.T) {
