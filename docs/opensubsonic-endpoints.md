@@ -94,7 +94,7 @@ make no Last.fm or other external lookups.
 - `setRating` (0 removes the rating; songs only, so id must be a song)
 
 **Personal BPM** (one per user and song, separate from the library tempo)
-- `setUserBpm` (20 to 300, or 0 removes it; songs only, so id must be a song)
+- `setUserBpm` (20 to 300, or 0 removes it; optional deviation from 0 to 300 stores the spread of the taps, an omitted value clears it; songs only, so id must be a song)
 
 **Bookmarks** (one per user and song)
 - `getBookmarks`, `createBookmark`, `deleteBookmark`
@@ -193,6 +193,7 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 | `tinysonicLibraryChanges` v1 | Endpoint `getLibraryChanges?since=<ms>`: ids of artists, albums, songs, playlists and starred items changed since `since` (`{id, updated}`), and `deleted` tombstones (`{type, id, deleted}`), kept 90 days. `full: true` when `since` is missing or older than the floor, or the library was reset. `size` and `cursor` page one snapshot. Playlists and starred items are per account. `serverTime` lags the clock by 2 s. |
 | `userRating` (songs) | The caller's own star rating, 1 to 5, set with `setRating`. Absent when unrated. It is personal and not shared; it is not the dancing shoes value, which stays on DanceBrainz. |
 | `userBpm` (songs) | The caller's own tapped tempo, 20 to 300, set with `setUserBpm`. Absent when none is stored. It is personal and not shared; the library's `bpm` still comes from tags and analysis. |
+| `userBpmDeviation` (songs) | The spread of the taps behind `userBpm`, in BPM, set with `setUserBpm?deviation=`. Absent when no spread was stored. It is personal and not shared; kept in minimal mode. |
 | `tinysonicMeter` v1 | `tinysonicMeter` on songs: the text of the `METER` / `TIME_SIGNATURE` / `TIMESIGNATURE` tag, e.g. `3/4`. Kept in minimal mode. |
 | `tinysonicTempo` v1 | `tinysonicTempo` on songs, each key only when known: `confidence` (0–1, of a calculated `bpm`), `barsPerMin`, `barPulses`. Ignore unknown keys; new ones raise the version. Kept in minimal mode. |
 | `tinysonicSongTags` v1 | `tinysonicTags` on songs, when `song_tags` is configured. |

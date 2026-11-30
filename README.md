@@ -446,13 +446,17 @@ artists are refused as not found. (#140)
 
 ### Personal BPM
 
-`setUserBpm` (`id`, `bpm`) stores the caller's own tempo for a song; `bpm` is a
-whole number from 20 to 300, and 0 removes it. Songs carry the value as
-`userBpm` (absent when none is stored). It is personal and never shared, and it
-survives rescans and analysis because it is kept apart from the library's
-`bpm`, which still comes from tags and analysis tools. DanceSonic uses it for
-the playback target when a listener taps the rhythm. Only songs are accepted;
-albums and artists are refused as not found.
+`setUserBpm` (`id`, `bpm`, optional `deviation`) stores the caller's own tempo
+for a song; `bpm` is a whole number from 20 to 300, and 0 removes both values.
+`deviation` is the spread of the taps behind that tempo, a number from 0 to
+300 in BPM; an omitted value clears an older spread, while an explicit 0 is
+stored. Songs carry the values as `userBpm` and `userBpmDeviation` (each absent
+when none is stored). They are personal and never shared, and they survive
+rescans and analysis because they are kept apart from the library's `bpm`,
+which still comes from tags and analysis tools. DanceSonic uses `userBpm` for
+the playback target when a listener taps the rhythm and shows the deviation
+beside it. Only songs are accepted; albums and artists are refused as not
+found.
 
 ### Play counts
 

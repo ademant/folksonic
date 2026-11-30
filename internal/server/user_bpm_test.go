@@ -32,13 +32,38 @@ func TestSetUserBpmStoresForCaller(t *testing.T) {
 	}
 }
 
-// A second tap replaces the first; 0 removes the value.
+// The spread of the taps is returned beside the tempo, and is absent for an
+// older value saved before clients sent it (#226).
+func TestSetUserBpmStoresDeviation(t *testing.T) {
+	s, _, key := keyFixture(t)
+	if body := setUserBpm(t, s, key, "id=so-1&bpm=124&deviation=3.25"); !strings.Contains(body, `"status":"ok"`) {
+		t.Fatalf("setUserBpm: %s", body)
+	}
+	body := songBody(t, s, key, "so-1")
+	if !strings.Contains(body, `"userBpm":124`) || !strings.Contains(body, `"userBpmDeviation":3.25`) {
+		t.Fatalf("getSong after setUserBpm: %s", body)
+	}
+}
+
+// A second tap replaces both values. An omitted deviation clears an older one,
+// while an explicit zero is stored; a BPM of 0 removes both (#226).
 func TestSetUserBpmReplacesAndZeroRemoves(t *testing.T) {
 	s, _, key := keyFixture(t)
-	setUserBpm(t, s, key, "id=so-1&bpm=120")
-	setUserBpm(t, s, key, "id=so-1&bpm=126")
-	if body := songBody(t, s, key, "so-1"); !strings.Contains(body, `"userBpm":126`) {
-		t.Fatalf("replaced BPM: %s", body)
+	setUserBpm(t, s, key, "id=so-1&bpm=120&deviation=2.5")
+	setUserBpm(t, s, key, "id=so-1&bpm=126&deviation=4.5")
+	body := songBody(t, s, key, "so-1")
+	if !strings.Contains(body, `"userBpm":126`) || !strings.Contains(body, `"userBpmDeviation":4.5`) {
+		t.Fatalf("replaced values: %s", body)
+	}
+	setUserBpm(t, s, key, "id=so-1&bpm=130&deviation=0")
+	body = songBody(t, s, key, "so-1")
+	if !strings.Contains(body, `"userBpmDeviation":0`) {
+		t.Fatalf("explicit zero deviation: %s", body)
+	}
+	setUserBpm(t, s, key, "id=so-1&bpm=132")
+	body = songBody(t, s, key, "so-1")
+	if !strings.Contains(body, `"userBpm":132`) || strings.Contains(body, "userBpmDeviation") {
+		t.Fatalf("omitted deviation did not clear the old one: %s", body)
 	}
 	setUserBpm(t, s, key, "id=so-1&bpm=0")
 	if body := songBody(t, s, key, "so-1"); strings.Contains(body, "userBpm") {
@@ -53,15 +78,17 @@ func TestUserBpmIsPerUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	carol := newKeyFor(t, s, "carol")
-	setUserBpm(t, s, key, "id=so-1&bpm=124")
+	setUserBpm(t, s, key, "id=so-1&bpm=124&deviation=3.5")
 	if body := songBody(t, s, carol, "so-1"); strings.Contains(body, "userBpm") {
 		t.Fatalf("another user sees the BPM: %s", body)
 	}
-	setUserBpm(t, s, carol, "id=so-1&bpm=132")
-	if body := songBody(t, s, carol, "so-1"); !strings.Contains(body, `"userBpm":132`) {
+	setUserBpm(t, s, carol, "id=so-1&bpm=132&deviation=1.5")
+	body := songBody(t, s, carol, "so-1")
+	if !strings.Contains(body, `"userBpm":132`) || !strings.Contains(body, `"userBpmDeviation":1.5`) {
 		t.Fatalf("carol's BPM: %s", body)
 	}
-	if body := songBody(t, s, key, "so-1"); !strings.Contains(body, `"userBpm":124`) {
+	body = songBody(t, s, key, "so-1")
+	if !strings.Contains(body, `"userBpm":124`) || !strings.Contains(body, `"userBpmDeviation":3.5`) {
 		t.Fatalf("carol overwrote Bob's BPM: %s", body)
 	}
 }
@@ -83,13 +110,17 @@ func TestUserBpmSurvivesLibraryTempoChange(t *testing.T) {
 func TestSetUserBpmRefusesBadInput(t *testing.T) {
 	s, _, key := keyFixture(t)
 	cases := map[string]string{
-		"id=so-1&bpm=19":     `"code":10`,
-		"id=so-1&bpm=301":    `"code":10`,
-		"id=so-1&bpm=x":      `"code":10`,
-		"id=so-1&bpm=12.5":   `"code":10`,
-		"id=so-1":            `"code":10`,
-		"bpm=124":            `"code":10`,
-		"id=so-nope&bpm=124": `"code":70`,
+		"id=so-1&bpm=19":                `"code":10`,
+		"id=so-1&bpm=301":               `"code":10`,
+		"id=so-1&bpm=x":                 `"code":10`,
+		"id=so-1&bpm=12.5":              `"code":10`,
+		"id=so-1&bpm=124&deviation=-1":  `"code":10`,
+		"id=so-1&bpm=124&deviation=301": `"code":10`,
+		"id=so-1&bpm=124&deviation=x":   `"code":10`,
+		"id=so-1&bpm=124&deviation=NaN": `"code":10`,
+		"id=so-1":                       `"code":10`,
+		"bpm=124":                       `"code":10`,
+		"id=so-nope&bpm=124":            `"code":70`,
 	}
 	for q, want := range cases {
 		if body := setUserBpm(t, s, key, q); !strings.Contains(body, want) {
@@ -98,16 +129,18 @@ func TestSetUserBpmRefusesBadInput(t *testing.T) {
 	}
 }
 
-// userBpm is a data field, so tinysonic-minimal keeps it like userRating.
+// userBpm and its deviation are data fields, so tinysonic-minimal keeps them
+// like userRating.
 func TestUserBpmStaysInMinimalResponses(t *testing.T) {
 	s, _, key := keyFixture(t)
-	setUserBpm(t, s, key, "id=so-1&bpm=124")
+	setUserBpm(t, s, key, "id=so-1&bpm=124&deviation=3.5")
 	req := httptest.NewRequest(http.MethodGet, "/rest/getSong.view?id=so-1", nil)
 	req.Header.Set("X-Api-Key", key)
 	req.Header.Set("Prefer", "tinysonic-minimal")
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, req)
-	if body := rec.Body.String(); !strings.Contains(body, `"userBpm":124`) {
+	body := rec.Body.String()
+	if !strings.Contains(body, `"userBpm":124`) || !strings.Contains(body, `"userBpmDeviation":3.5`) {
 		t.Fatalf("minimal getSong: %s", body)
 	}
 }

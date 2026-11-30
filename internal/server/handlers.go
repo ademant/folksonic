@@ -194,6 +194,9 @@ func (st *State) songToChild(s models.Song, plays playStats) J {
 	}
 	if p.BPM > 0 {
 		out["userBpm"] = p.BPM // the caller's tapped tempo, set by setUserBpm; absent when none is stored
+		if p.Deviation.Valid {
+			out["userBpmDeviation"] = p.Deviation.Float64 // spread of those taps, absent for older values
+		}
 	}
 	if s.Tags.Valid {
 		var tags map[string][]string

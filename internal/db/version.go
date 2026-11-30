@@ -39,6 +39,7 @@ var migrations = []migration{
 	{"covering index for album figures", migrateAlbumStatsIndex},
 	{"files the scanner could not read", migrateScanFailures},
 	{"personal song BPM", migrateUserBpms},
+	{"tap spread with personal song BPM", migrateUserBpmDeviations},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio
@@ -377,5 +378,20 @@ func migrateUserBpms(tx *sql.Tx) error {
 		bpm       INTEGER NOT NULL CHECK (bpm BETWEEN 20 AND 300),
 		PRIMARY KEY (user_id, song_id)
 	)`)
+	return err
+}
+
+// migrateUserBpmDeviations adds the spread of the taps behind a personal BPM
+// (#226). It is nullable because older values have no recorded spread, and the
+// column is added only when missing so the step is idempotent.
+func migrateUserBpmDeviations(tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM pragma_table_info('user_bpms') WHERE name = 'deviation'").Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := tx.Exec("ALTER TABLE user_bpms ADD COLUMN deviation REAL CHECK (deviation IS NULL OR deviation BETWEEN 0 AND 300)")
 	return err
 }
