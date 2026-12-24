@@ -1,0 +1,26 @@
+# tinysonic configuration, installed to /etc/tinysonic/tinysonic.toml.
+# Edit it, then check it before starting the service:
+#   tinysonic config check -c /etc/tinysonic/tinysonic.toml
+#   systemctl enable --now tinysonic
+#
+# Change single plain settings from the command line, then restart:
+#   tinysonic config set -c /etc/tinysonic/tinysonic.toml port 4533
+#   tinysonic config add -c /etc/tinysonic/tinysonic.toml music_dirs /srv/music
+# Secrets (password, oidc.client_secret) are edited by hand only.
+# Relative paths resolve from /etc/tinysonic, which the service cannot write,
+# so the state lives in /var/lib/tinysonic.
+
+# Library folders, readable by the tinysonic user.
+music_dirs = ["/srv/music"]
+
+# Public address clients use. Set it to the address the server is reached at.
+base_url = "http://localhost:4533"
+
+# Listen only on this machine by default. Use 0.0.0.0 to accept other hosts.
+host = "127.0.0.1"
+port = 4533
+
+database_path = "/var/lib/tinysonic/tinysonic.db"
+covers_dir    = "/var/lib/tinysonic/covers"
+
+allow_registration = false

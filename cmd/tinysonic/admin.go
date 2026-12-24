@@ -44,6 +44,8 @@ func runAdmin(args []string) error {
 		return runCert(args[1:])
 	case "device":
 		return runDevice(args[1:])
+	case "config":
+		return runConfig(args[1:])
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }

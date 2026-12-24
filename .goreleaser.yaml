@@ -1,0 +1,53 @@
+# Release build for tinysonic (#240). `goreleaser release --clean` runs from a
+# pushed v* tag through .github/workflows/release.yml.
+version: 2
+
+project_name: tinysonic
+
+builds:
+  - id: tinysonic
+    main: ./cmd/tinysonic
+    binary: tinysonic
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+
+archives:
+  - id: tarball
+    ids: [tinysonic]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - deploy/package/tinysonic.service
+      - deploy/package/tinysonic.toml
+      - deploy/package/postinstall.sh
+      - deploy/package/install.sh
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+
+nfpms:
+  - id: packages
+    ids: [tinysonic]
+    package_name: tinysonic
+    file_name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Arch }}"
+    formats: [deb, rpm, apk]
+    vendor: folksonic
+    homepage: https://github.com/ademant/folksonic
+    maintainer: folksonic maintainers <https://github.com/ademant/folksonic>
+    description: Subsonic-compatible music server for your own library.
+    license: MIT
+    section: sound
+    priority: optional
+    contents:
+      - src: deploy/package/tinysonic.service
+        dst: /lib/systemd/system/tinysonic.service
+      - src: deploy/package/tinysonic.toml
+        dst: /etc/tinysonic/tinysonic.toml
+        type: config|noreplace
+    scripts:
+      postinstall: deploy/package/postinstall.sh

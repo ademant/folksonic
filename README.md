@@ -112,6 +112,22 @@ For a fully static binary (handy for containers):
 CGO_ENABLED=0 go build -o tinysonic ./cmd/tinysonic
 ```
 
+Release tarballs, `.deb`, `.rpm` and `.apk` packages for linux amd64 and arm64
+are attached to each tagged release. The tarball installs on any systemd
+distribution without a package manager:
+
+```sh
+tar xzf tinysonic_<version>_linux_amd64.tar.gz
+cd tinysonic_<version>_linux_amd64
+sudo ./install.sh
+```
+
+The package and the installer create the `tinysonic` service user, install
+`/etc/tinysonic/tinysonic.toml` (an existing config is kept) and do not start
+the service. Set `music_dirs` and `base_url`, check the config with
+`tinysonic config check -c /etc/tinysonic/tinysonic.toml`, then run
+`systemctl enable --now tinysonic`.
+
 ## Quick start
 
 ```sh
@@ -236,6 +252,11 @@ unknown user error 70.
 ```
 tinysonic [--config FILE] [--no-scan] [--no-watch] [--log-level LEVEL]
                                                       run the server
+
+tinysonic config get|set|add|remove|check [-c FILE] KEY [VALUE]
+                                                      read or change one plain setting, or music_dirs
+                                                      (add/remove PATH); secrets are edited by hand,
+                                                      changes take effect after a restart
 
 tinysonic user add [-c FILE] [--librarian] <username>  create an active account (prompts for password)
 tinysonic user list [-c FILE]                         list accounts: role, status and sign-in methods
