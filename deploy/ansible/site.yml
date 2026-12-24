@@ -1,0 +1,10 @@
+# Installs tinysonic on the hosts in the inventory from a release (#240).
+#   ansible-playbook -i inventory.ini site.yml
+# Values not given on the command line are asked for, with detected defaults:
+#   ansible-playbook -i inventory.ini site.yml -e tinysonic_music_dirs=/srv/music
+# Secrets (tinysonic_password) belong in an ansible-vault file.
+- name: Install and configure tinysonic
+  hosts: tinysonic
+  become: true
+  roles:
+    - tinysonic
