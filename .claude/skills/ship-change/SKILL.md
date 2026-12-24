@@ -31,7 +31,7 @@ Record the user's decisions in the issue body. If the user only asked for the is
 
 ## 4. Verify
 
-`make check` runs build, vet, gofmt and tests with the low-memory Go flags this 4 GB host needs. Plain `go build/test` outside make needs them exported:
+`make check` runs build, vet, gofmt and tests with the low-memory Go flags (needed on small hosts such as a 4 GB server; the workstation has 15 GB). Plain `go build/test` outside make needs them exported:
 ```bash
 export GOGC=20 GOFLAGS='-p=1 -gcflags=all=-c=1'
 ```
@@ -82,4 +82,4 @@ If production runs a branch build, say that `main` lacks the fix until merged; a
 
 - **Endpoint docs are tested.** `TestOpenAPIDocumentsEveryAPIRoute` fails when an `/api` route is missing from `docs/openapi.yaml`. `TestOpenSubsonicListMatchesRegistrations` compares the `## Implemented` list in `docs/opensubsonic-endpoints.md` with the `register(...)` calls. Every backticked word under `## Implemented` counts as an endpoint name, so write parameter and type words there as plain text.
 - **Migrations are re-run in tests.** `TestMigrateAnalysis` runs the migrations again and checks the values. A migration that rewrites rows (for example `UPDATE songs SET mtime = 0`) can change what an existing assertion sees, so update that assertion and say why in a comment.
-- **Build-time memory.** `make check` sets the low-memory Go flags. Plain `go test` on this 4 GB host can be OOM-killed, so run it with `GOGC=20 GOFLAGS='-p=1 -gcflags=all=-c=1'` exported.
+- **Build-time memory.** `make check` sets the low-memory Go flags. Plain `go test` on a small host can be OOM-killed, so run it with `GOGC=20 GOFLAGS='-p=1 -gcflags=all=-c=1'` exported.

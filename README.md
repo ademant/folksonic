@@ -7,15 +7,6 @@ other Subsonic clients can browse and stream it. Folksonic adds multi-user
 accounts and extensible metadata, including configurable file tags and
 versioned vendor extensions.
 
-```
- _   _                             _
-| |_(_)_ __  _   _ ___  ___  _ __ (_) ___
-| __| | '_ \| | | / __|/ _ \| '_ \| |/ __|
-| |_| | | | | |_| \__ \ (_) | | | | | (__
- \__|_|_| |_|\__, |___/\___/|_| |_|_|\___|
-             |___/    a tiny Subsonic server in Go
-```
-
 This is a pure-Go port of [smolsonic](https://github.com/tsirysndr/smolsonic).
 Same TOML config, same SQLite schema, same Subsonic endpoints — no C
 dependencies, so `CGO_ENABLED=0 go build` produces a fully static binary you can
@@ -1894,6 +1885,19 @@ internal/
     site.go                    public pages: info, Impressum, robots.txt, sitemap
     …                          passkeys, single sign-on, device relay, remote playback, grants
 ```
+
+## Authors
+
+- **Tsiry Sandratraina** ([@tsirysndr](https://github.com/tsirysndr)) wrote the
+  upstream [tinysonic](https://github.com/tsirysndr/tinysonic) and its
+  [smolsonic](https://github.com/tsirysndr/smolsonic) predecessor, which this
+  project is ported from.
+- **[@ademant](https://github.com/ademant)** maintains this repository and
+  wrote most changes since the port, including accounts, sign-in and pairing, the
+  librarian and analysis features, the release packaging and the documentation.
+
+Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Dependabot
+updates dependencies automatically.
 
 ## License
 
