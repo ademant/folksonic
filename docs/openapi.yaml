@@ -21,7 +21,7 @@ info:
     `/rest/stream.view` for 2 hours without other credentials.
 
     Paths are relative to the server root. With `base_path` set, prefix every
-    path with it, for example `/folksonic/api/keys`.
+    path with it, for example `/tinysonic/api/keys`.
 
     `/login` and `/account` are HTML pages and are not described here.
 servers:
@@ -68,7 +68,7 @@ components:
       type: apiKey
       in: header
       name: DPoP
-      description: 'A paired app (device) signs each request with its Keystore key and sends the proof (RFC 9449) in the `DPoP` header. No bearer secret is sent. The proof names the method and the request URL without its query, and carries a fresh `iat` and a unique `jti` (at most 128 characters). A header over 8 KB is refused.'
+      description: 'A paired app (device) signs each request with its Keystore key and sends the proof (RFC 9449) in the `DPoP` header. No bearer secret is sent. A device grant (`/api/device/token`) instead sends its access token as `Authorization: DPoP <token>` with a proof from the same key. The proof names the method and the request URL without its query, and carries a fresh `iat` and a unique `jti` (at most 128 characters). A header over 8 KB is refused.'
     apiKeyQuery:
       type: apiKey
       in: query
@@ -956,7 +956,7 @@ paths:
       summary: List the account's device records
       description: >-
         The public records of the signed-in user's devices (#159). Another user
-        never sees them. folksonic does not read the public key; devices trust
+        never sees them. tinysonic does not read the public key; devices trust
         each other by their own pairing check.
       responses:
         '200':
@@ -2171,6 +2171,11 @@ paths:
         result was imported from an offline run. Features of an offline-only
         tool are never reported as `pending`: the server does not compute
         them, so a 202 would never resolve; they stay `null` until imported.
+
+        The response has an `ETag`, a hash of the body, and `Cache-Control:
+        private, no-cache`. Send it back as `If-None-Match` to get a 304 while
+        the stored analysis is unchanged. This is the one `/api` endpoint that
+        allows caching; the others send `no-store`.
       parameters:
         - name: id
           in: query
@@ -2179,7 +2184,13 @@ paths:
           description: Song id (`so-…`).
       responses:
         '200':
-          description: The analysis.
+          description: The analysis, with an `ETag` header.
+          headers:
+            ETag:
+              schema: {type: string}
+              description: Hash of the response body.
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-cache']}
           content:
             application/json:
               schema:

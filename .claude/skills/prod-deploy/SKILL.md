@@ -46,6 +46,12 @@ Never restart Apache for a tinysonic deploy; if the vhost ever needs editing, ba
    ```
    Don't deploy if anything fails.
 
+4a. **Check the production config with the new binary.** This is read-only and needs the service user, because the config is `root:tinysonic 0640`:
+   ```bash
+   sudo -u tinysonic /usr/local/bin/tinysonic config check -c /etc/tinysonic/tinysonic.toml
+   ```
+   It must print `config is valid`. A new required key found here means the config has to be edited before the restart. Plain settings can be changed with `tinysonic config set`; secrets are always edited by hand.
+
 5. **Try the binary on a copy of the live database** whenever the diff touches `internal/db/` or `internal/users/`. It costs a minute and catches failed or slow migrations before production sees them:
    ```bash
    TMPDIR=<scratchpad> .claude/skills/prod-deploy/scripts/copy-instance.sh dist/tinysonic

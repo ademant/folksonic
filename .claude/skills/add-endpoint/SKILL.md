@@ -36,7 +36,7 @@ A vendor or OpenSubsonic extension goes into `baseOpenSubsonicExtensions` in `in
 
 ## 5. Tests
 
-- Start from `newTestState(t)`, or `keyFixture(t)` for a state with an API key (it also returns a worker-scoped key and a full key for `bob`). `userIDOf(t, s, name)` gives an ID.
+- Start from `newTestState(t)`, or `keyFixture(t)` for a state with an API key (it also returns a key for a user named `worker` and a full key for `bob`). `userIDOf(t, s, name)` gives an ID.
 - Use `getWith(t, handler, path, key, inHeader)` for a request with a key, and `subsonicBody` and `errorCode` to read the Subsonic answer.
 - Cover the auth rules, not just the happy path: an API key refused where a session is required (`session_required`, 403), a missing credential (401), and a wrong-user case if data is per user.
 - Check the new route is reachable at both `/rest/x` and `/rest/x.view`, if it is a Subsonic endpoint.
