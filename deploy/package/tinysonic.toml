@@ -1,3 +1,4 @@
+# tinysonic-template
 # tinysonic configuration, installed to /etc/tinysonic/tinysonic.toml.
 # Edit it, then check it before starting the service:
 #   tinysonic config check -c /etc/tinysonic/tinysonic.toml

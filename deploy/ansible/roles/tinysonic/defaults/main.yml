@@ -1,0 +1,19 @@
+---
+# Release to install. The archive is the one GoReleaser attaches to a tag.
+tinysonic_version: "0.1.0"
+tinysonic_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+tinysonic_release_url: >-
+  https://github.com/ademant/folksonic/releases/download/v{{ tinysonic_version }}/tinysonic_{{ tinysonic_version }}_linux_{{ tinysonic_arch }}.tar.gz
+
+# Configuration. Each is asked for when it is not given and no config exists.
+# Defaults come from the host (see tasks/main.yml).
+tinysonic_music_dirs: ""
+tinysonic_base_url: ""
+tinysonic_port: 4533
+tinysonic_behind_proxy: false
+# Optional, belongs in an ansible-vault file. Written only on a new config.
+tinysonic_password: ""
+
+tinysonic_unit_src: "{{ playbook_dir }}/../package/tinysonic.service"
+tinysonic_config_path: /etc/tinysonic/tinysonic.toml
+tinysonic_state_dir: /var/lib/tinysonic

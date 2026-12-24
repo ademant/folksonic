@@ -113,11 +113,27 @@ cd tinysonic_<version>_linux_amd64
 sudo ./install.sh
 ```
 
-The package and the installer create the `tinysonic` service user, install
-`/etc/tinysonic/tinysonic.toml` (an existing config is kept) and do not start
-the service. Set `music_dirs` and `base_url`, check the config with
-`tinysonic config check -c /etc/tinysonic/tinysonic.toml`, then run
-`systemctl enable --now tinysonic`.
+The `.deb` asks for the music folders, the public address, the port and whether
+a reverse proxy on the machine forwards to it. Each question shows a detected
+default: the machine's name (https when a Let's Encrypt certificate exists for
+it), the next free port from 4533, and common library folders that hold audio.
+The package and the installer create the `tinysonic` service user, keep an
+existing `/etc/tinysonic/tinysonic.toml`, and never start the service. Check the
+config with `tinysonic config check -c /etc/tinysonic/tinysonic.toml`, create the
+first account, then run `systemctl enable --now tinysonic`.
+
+`install.sh` asks the same questions on a terminal. For a scripted install set
+`TINYSONIC_MUSIC_DIRS`, `TINYSONIC_BASE_URL`, `TINYSONIC_PORT` and
+`TINYSONIC_PROXY` (`yes` or `no`) instead; without a terminal and without those
+variables it installs the template for you to edit.
+
+For several servers, `deploy/ansible/` holds a role that installs the release
+archive, writes the config (asking for missing values), and enables the service
+only when `tinysonic config check` passes:
+
+```sh
+ansible-playbook -i inventory.ini deploy/ansible/site.yml -e tinysonic_music_dirs=/srv/music
+```
 
 ## Quick start
 
