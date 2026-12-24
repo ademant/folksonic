@@ -20,7 +20,9 @@ This is a pure-Go port of [smolsonic](https://github.com/tsirysndr/smolsonic).
 Same TOML config, same SQLite schema, same Subsonic endpoints — no C
 dependencies, so `CGO_ENABLED=0 go build` produces a fully static binary you can
 drop on any Linux/macOS/Windows host. The one library added for the public
-Impressum page is [goldmark](https://github.com/yuin/goldmark), also pure Go.
+Impressum page is [goldmark](https://github.com/yuin/goldmark), also pure Go. Sized
+covers use [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) for decoding
+and scaling, also pure Go.
 
 ## Features
 
@@ -47,6 +49,14 @@ Impressum page is [goldmark](https://github.com/yuin/goldmark), also pure Go.
   only when it is a JPEG, PNG, GIF, BMP, TIFF or WebP image (by its content,
   not its name) of at most 16 MiB, and a folder cover only when it is a
   regular file. Covers are written through a temporary file and a rename.
+- `getCoverArt` with `size` returns a scaled copy (#231). The size is rounded up
+  to 128, 256, 512 or 1024 px on the longer side, keeping the aspect ratio. No
+  size, a size above 1024, or a cover that is already no larger than the step is
+  served unchanged; nothing is enlarged. Copies are made on the first request
+  and kept in `sized/` under `covers_dir`, one per cover and step, and a changed
+  cover is resized again. Output is JPEG (quality 85), or PNG when the cover has
+  transparent pixels. Covers over 25 million pixels are not resized. Covers carry
+  an ETag, so a client that sends `If-None-Match` gets `304 Not Modified`.
   Lyrics over 256 KiB are not stored (#198).
 - A file is read again when its mtime, size or millisecond mtime changed, so
   a same-size rewrite within one second is picked up (#198).
@@ -1408,6 +1418,10 @@ The Subsonic and API responses (`/rest/*` and `/api/*`) carry
 `Cache-Control: no-store`, except `stream` and `download`
 (`private, max-age=3600`) and `getCoverArt` (`private, max-age=86400`). Those
 are private, so the client may keep them, but a shared cache may not.
+`GET /api/analysis` is the exception that may be kept: `private, no-cache`
+with an ETag, so the client revalidates and gets `304 Not Modified` while the
+stored analysis is unchanged (#233). Its 202 answers (still pending) carry no
+ETag.
 
 ## Public pages
 
@@ -1798,6 +1812,7 @@ internal/
     server.go                  net/http server, routing, CORS
     ratelimit.go               sign-in failure limit, stream slots, client address
     site.go                    public pages: info, Impressum, robots.txt, sitemap
+    cover_size.go              getCoverArt size steps, scaled copies cached under sized/
     auth.go                    Subsonic password auth (hash check)
     response.go                JSON envelope helpers
     repo.go                    database/sql queries

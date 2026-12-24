@@ -2184,6 +2184,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Analysis'
+        '304':
+          description: Not modified. The request's `If-None-Match` ETag still matches the stored analysis.
         '202':
           description: >-
             Automatic analysis is on and some assigned features have no result

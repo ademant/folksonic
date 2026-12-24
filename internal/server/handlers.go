@@ -1148,7 +1148,16 @@ func (s *State) GetCoverArt(w http.ResponseWriter, r *http.Request) {
 		writeErrorStatus(w, http.StatusNotFound, 70, "Cover art not found")
 		return
 	}
-	http.ServeFile(w, r, full)
+	served := full
+	if step, ok := coverStep(requestedSize(r)); ok {
+		// A failed resize serves the original, so a cover is never lost to it (#231).
+		if p, err := sizedCover(s.CoversDir, filename, step); err != nil {
+			logging.Errorf("GetCoverArt %s: sized copy: %v", id, err)
+		} else {
+			served = p
+		}
+	}
+	serveCover(w, r, served)
 }
 
 // Scrobble counts plays (submission=true, the default) for the caller. The
