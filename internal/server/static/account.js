@@ -175,6 +175,7 @@
   }
   async function refreshDevices() {
     var pending = (await api("GET", "pair/pending")).pending || [];
+    lastPendingCount = pending.length;
     // A pairing that started after the QR code was shown has used it (#133).
     if (qrBaseline && pending.some(function (p) { return !qrBaseline[p.id]; })) {
       hidePairing("Compare the code with the one in the app.");
@@ -234,8 +235,25 @@
   var qrURL = null;
   var qrBaseline = null; // ids of pairings pending when the QR was shown
   var qrTimer = null;
+  // Polling for pairings (#232): every 5 s while a QR code is shown or a
+  // pairing waits for confirmation, otherwise once a minute. A tab that
+  // becomes visible refreshes at once.
+  var refreshTimer = null;
+  var lastPendingCount = 0; // pairings waiting for confirmation at the last poll
+  function pairingWatched() { return !!qrBaseline || lastPendingCount > 0; }
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(pollPairings, pairingWatched() ? 5000 : 60000);
+  }
+  async function pollPairings() {
+    if (document.visibilityState === "visible") {
+      try { await refreshDevices(); } catch (e) { /* the section shows its own error */ }
+    }
+    scheduleRefresh();
+  }
   function hidePairing(message) {
     qrBaseline = null;
+    scheduleRefresh();
     clearTimeout(qrTimer);
     $("qr").style.display = "none";
     $("qrImg").removeAttribute("src");
@@ -273,6 +291,7 @@
       showQR(got.blob);
       showPairLink(got.link);
       qrBaseline = baseline;
+      scheduleRefresh();
       clearTimeout(qrTimer);
       qrTimer = setTimeout(function () {
         hidePairing("The pairing code expired. Show a new one to pair a device.");
@@ -405,10 +424,10 @@
 
   // Load everything; each section fails on its own so one problem does not hide the rest.
   [loadKeys, loadPasskeys, loadSessions, refreshDevices].forEach(function (f) { f().catch(function (e) { say(e.message); }); });
-  // Pairings appear while a phone is waiting; refresh while the page is in view.
-  setInterval(function () {
-    if (document.visibilityState === "visible") refreshDevices().catch(function () {});
-  }, 5000);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") pollPairings();
+  });
+  scheduleRefresh();
   // The library page is for librarians; its stats endpoint answers 403 otherwise.
   raw("GET", "library/stats").then(function (r) { $("librarySection").hidden = !r.ok; }).catch(function () {});
   fetch("api/oidc/status").then(function (r) { return r.json(); }).then(function (j) {

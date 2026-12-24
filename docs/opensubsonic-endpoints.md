@@ -168,7 +168,7 @@ These follow the decisions in the issues and differ from the endpoint pages.
 - `getUser` reports `adminRole: true` for a librarian. A librarian may read another account with `username`; anyone else gets error 50 for an account not their own (#190).
 - Playlists report `public: false`: they are read by their owner only, and there is no sharing (#190).
 - `search2` and `search3` need `query` (error 10 without it). An empty value, or `""`, lists the whole library, paged, which apps use to sync; a query with no letters or digits finds nothing (#195).
-- `getCoverArt` without `id` is error 10; an unknown id, or one without a cover, is HTTP 404 with error 70 in the envelope (#193).
+- `getCoverArt` without `id` is error 10; an unknown id, or one without a cover, is HTTP 404 with error 70 in the envelope (#193). With `size`, the cover is scaled to 128, 256, 512 or 1024 px on the longer side, rounded up; see the README (#231).
 
 ## Source and limits
 

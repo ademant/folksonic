@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/tsirysndr/tinysonic/internal/logging"
 )
@@ -97,7 +98,43 @@ func (s *State) APIAnalysis(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeAnalysisOK(w, r, out)
+}
+
+// writeAnalysisOK answers 200 with an ETag of the body and Cache-Control
+// private, no-cache, so a client revalidates and gets 304 when the stored
+// analysis is unchanged (#233). The answer depends on the caller's session,
+// so it is never kept by a shared cache.
+func writeAnalysisOK(w http.ResponseWriter, r *http.Request, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		writeAPIErrorCode(w, http.StatusInternalServerError, codeDatabaseError, "database error")
+		return
+	}
+	body = append(body, '\n')
+	sum := sha256.Sum256(body)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+// etagMatches reports whether an If-None-Match header names etag (weak or
+// strong form) or "*".
+func etagMatches(header, etag string) bool {
+	for _, part := range strings.Split(header, ",") {
+		p := strings.TrimPrefix(strings.TrimSpace(part), "W/")
+		if p == etag || p == "*" {
+			return true
+		}
+	}
+	return false
 }
 
 func nfToAny(f sql.NullFloat64) any {
