@@ -1,0 +1,40 @@
+# Dependabot version updates. Security updates are enabled in the repository
+# settings and do not need this file.
+version: 2
+
+updates:
+  # Go modules (go.mod, go.sum). Minor and patch updates arrive as one pull
+  # request; major versions get their own, so a breaking change is reviewed alone.
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    labels:
+      - dependencies
+    groups:
+      go-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  # GitHub Actions used in .github/workflows (checkout, setup-go, …).
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    labels:
+      - dependencies
+    groups:
+      actions:
+        patterns:
+          - "*"

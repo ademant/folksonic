@@ -24,6 +24,27 @@ Impressum page is [goldmark](https://github.com/yuin/goldmark), also pure Go. Si
 covers use [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) for decoding
 and scaling, also pure Go.
 
+## Names
+
+The project has three names. Each one is used for one thing:
+
+| Name | Where you meet it |
+| --- | --- |
+| **Folksonic** | The project and this repository (`github.com/ademant/folksonic`), this documentation, and the default source link on the public pages (`[site] repository`). |
+| **tinysonic** | The server program (`tinysonic`), its command line and log messages, the vendor extensions that clients see (`tinysonicPaging`, `tinysonicAnalysis`, …), the systemd unit `tinysonic.service`, and the `/etc/tinysonic` and `/var/lib/tinysonic` paths in the deployment examples. |
+| **smolsonic** | The default config file name (`smolsonic.toml`), the default database name (`smolsonic.db`) and `smolsonic.example.toml`. These defaults are kept so existing installs keep working; set `--config` and `database_path` to use other names. |
+
+The Go module path is `github.com/tsirysndr/tinysonic`, not this repository's
+address. It comes from the upstream project
+[tsirysndr/tinysonic](https://github.com/tsirysndr/tinysonic), which this code is
+based on, and the module path is kept so the code keeps building as it is. Two
+things follow:
+
+- `go install github.com/tsirysndr/tinysonic/cmd/tinysonic@latest` installs the
+  upstream project, not this one. Build from a clone of this repository instead,
+  as in [Install](#install).
+- Import paths inside this repository are `github.com/tsirysndr/tinysonic/…`.
+
 ## Features
 
 - One binary, one TOML file, one SQLite database. No external services.
@@ -66,16 +87,22 @@ and scaling, also pure Go.
   it, and starred items and playlist entries are removed. The current scheme is
   recorded in the `settings` table under `id_scheme`.
 - HTTP `Range` support for proper seeking (via `http.ServeContent`).
-- Subsonic **username and password** (`u` with `p=…` or `p=enc:<hex>`) are
-  supported. Subsonic token auth (`t` with `s`) is not: such requests get error
-  42, and clients should use an API key or the password instead.
+- Subsonic clients sign in with an **API key** (`apiKey` or `X-Api-Key`).
+  Password sign-in (`u` with `p=…` or `p=enc:<hex>`) is off by default and
+  answers error 42; set `legacy_password_auth = true` for clients that cannot
+  use a key. Subsonic token auth (`t` with `s`) is not supported and answers
+  error 41.
 - CORS is permissive — works directly from web clients. Preflights allow the API methods (GET, HEAD, POST, PUT, DELETE) and the `Authorization`, `X-Api-Key` and `DPoP` headers. Browsers can read `X-Pairing-Link` and `Retry-After`. An OPTIONS on an API route answers with that route's `Allow` header (#220).
 
 ## Install
 
-Build from source:
+Requires Go 1.27.5 or newer, the version in `go.mod`. Build from a clone of this
+repository (see [Names](#names) for why `go install` from the module path does
+not build this project):
 
 ```sh
+git clone https://github.com/ademant/folksonic
+cd folksonic
 go build -o tinysonic ./cmd/tinysonic
 ```
 
@@ -88,21 +115,35 @@ CGO_ENABLED=0 go build -o tinysonic ./cmd/tinysonic
 ## Quick start
 
 ```sh
-# 1. Create a config
+# 1. Create a config from the example
 cp smolsonic.example.toml smolsonic.toml
-$EDITOR smolsonic.toml      # set music_dirs; optionally a bootstrap account
+$EDITOR smolsonic.toml      # set music_dirs
 
 # 2. Run
 ./tinysonic --config smolsonic.toml
 ```
 
-On first launch tinysonic scans `music_dirs`, creates the SQLite database, and
-starts the HTTP server. Point any Subsonic client at
-`http://<host>:<port>/rest/…` using the credentials from your TOML file.
+On first start tinysonic scans `music_dirs`, creates the SQLite database
+(`database_path`, default `smolsonic.db`) and listens on port 4533.
+
+Create the first account, either in the config (`username` and `password`
+create a librarian when the database has no users yet), or with the CLI:
+
+```sh
+./tinysonic user add --librarian -c smolsonic.toml admin
+```
+
+Plain HTTP is refused by default (`require_https`), except from the server
+itself. From another device, either serve HTTPS with a certificate from
+`./tinysonic cert` (see [Running over HTTPS](#running-over-https)), or, on a
+trusted test network only, set `require_https = false`.
+
+Subsonic clients sign in with an API key rather than the password. Create one
+on the account page (`/account`), or pair the app with the QR code shown there.
 
 ## Configuration
 
-`smolsonic.toml` (all keys shown):
+`smolsonic.toml` (the common keys; the table below lists every key):
 
 ```toml
 music_dirs       = ["/path/to/your/music", "/mnt/nas/albums"]   # required
@@ -171,9 +212,11 @@ Configuration is checked at startup:
 
 There are two roles:
 
-- **`librarian`** may start a library rescan (`startScan`) and use the library
-  page (`/library`, linked from the account page): statistics, rescans and BPM
-  calculation. Nothing else in the API is role-gated.
+- **`librarian`** runs the library: the library page (`/library`, linked from
+  the account page) and the `/api/library/*` endpoints (statistics, rescans, BPM
+  calculation, analysis runs, lists of failed files and cancelling jobs). It can
+  start a rescan over Subsonic (`startScan`) and grant an API key the right to
+  import analysis results (see [Analysis over the API](#analysis-over-the-api)).
 - **`user`** has no extra rights. Stars, playlists and API keys belong to each
   account.
 
@@ -236,7 +279,8 @@ tinysonic analysis tempo [-c FILE] [-tsv] [-summary]   list every song's stored 
 ```
 
 Account commands work directly on the database, so run them on the server
-host. When stdin is not a terminal, the password is read from one line of stdin.
+host. `-c` is short for `--config`. Without it, the commands and the server read
+`smolsonic.toml` in the working directory. When stdin is not a terminal, the password is read from one line of stdin.
 
 ### Invitations
 
@@ -247,7 +291,7 @@ An invitation code lets one person create their own account, without
 $ tinysonic invite create --note "for Anna" -c /etc/tinysonic/tinysonic.toml
 invite 3 (user), valid until 2026-11-10T09:00:00Z, single use
 inv-7KQ2-M9XD-4TPA-HR3C
-https://cloud.ademant.de/folksonic/login#invite=inv-7KQ2-M9XD-4TPA-HR3C
+https://music.example.com/folksonic/login#invite=inv-7KQ2-M9XD-4TPA-HR3C
 ```
 
 The link opens the sign-in page with the registration form filled in. The code
@@ -1489,7 +1533,7 @@ the `Upgrade` and `Connection` headers for that path alone. Apache needs
 `ProxyPass … upgrade=websocket` on that path, placed before the general
 `/folksonic` line, and nginx needs an exact `location` with the upgrade headers.
 Without this the relay answers 400 (#161). Caddy needs nothing extra. For the
-Apache setup of cloud.ademant.de, `make apache HOST=<host>` adds the lines to the
+Apache setup of the production server described under Deployment, `make apache HOST=<host>` adds the lines to the
 HTTPS vhost (see `deploy/remote.sh`).
 
 ## Running over HTTPS
@@ -1706,8 +1750,8 @@ user needs sudo rights on the server; the server needs `curl` and systemd,
 but no Go.
 
 ```bash
-make setup  HOST=me@cloud.ademant.de   # once
-make deploy HOST=me@cloud.ademant.de   # every release
+make setup  HOST=me@music.example.com   # once
+make deploy HOST=me@music.example.com   # every release
 ```
 
 - `setup` creates the `tinysonic` user and `/etc/tinysonic`, installs and
@@ -1789,34 +1833,45 @@ count as `scanFailures`, and librarians list the files with
 ## Development
 
 ```sh
+make check                  # build, vet, gofmt and tests (what CI runs)
 go run ./cmd/tinysonic --config smolsonic.toml
-go test ./...
-go vet ./...
 ```
+
+`make` sets `GOGC=20` and `GOFLAGS=-p=1 -gcflags=all=-c=1`, which the
+SQLite-to-WebAssembly package needs to compile on a machine with a few gigabytes
+of RAM. Without `make`, set the same variables yourself. On a larger machine,
+`make build GOFLAGS= GOGC=` builds at full speed.
 
 Project layout:
 
 ```
-cmd/tinysonic/main.go          entry point
+cmd/tinysonic/                 entry point and subcommands (user, invite, pair, analysis, device, stream, cert)
 internal/
-  cli/                         flag parsing, synthwave banner
-  config/                      TOML loader
-  passwords/                   argon2id password hashing
-  db/                          schema, numbered migrations (user_version) + FTS5 backfill
+  cli/                         flag parsing, startup banner
+  config/                      TOML loader and defaults
+  db/                          schema, numbered migrations (user_version), FTS5, SQLite pragmas
   models/                      Artist / Album / Song / Playlist row types
-  audioinfo/                   per-format duration + bitrate probers
-  scanner/                     filepath.WalkDir + tag extraction + cover art
+  audioinfo/                   per-format duration and bitrate probers
+  scanner/                     WalkDir scan, tag extraction, cover art, watcher, IDs
+  logging/                     leveled logging (log/slog), journald priorities
   bpm/                         built-in tempo estimator, ffmpeg decoding
-  analysis/                    per-track analysis: tool adapters, job selection, storage
+  analysis/                    per-track analysis: tool adapters, job selection, stored values
+  users/                       accounts, API keys, invites, pairing, sessions, passkeys, device grants
+  passwords/                   argon2id password hashing
+  dpop/                        DPoP proofs (RFC 9449) for device requests
+  tlscert/                     self-signed certificates for `tinysonic cert`
   server/
-    server.go                  net/http server, routing, CORS
+    server.go                  routing, CORS, request logging, song cache
+    auth.go                    caller resolution: API key, session, device proof, Subsonic credentials
+    handlers.go                Subsonic endpoint handlers
+    repo.go                    database/sql queries
+    response.go                Subsonic JSON envelope helpers
+    library.go                 /library page, /api/library/*, background analysis jobs
+    analysis.go                GET /api/analysis
+    cover_size.go              getCoverArt size steps, scaled copies cached under sized/
     ratelimit.go               sign-in failure limit, stream slots, client address
     site.go                    public pages: info, Impressum, robots.txt, sitemap
-    cover_size.go              getCoverArt size steps, scaled copies cached under sized/
-    auth.go                    Subsonic password auth (hash check)
-    response.go                JSON envelope helpers
-    repo.go                    database/sql queries
-    handlers.go                Subsonic endpoint handlers
+    …                          passkeys, single sign-on, device relay, remote playback, grants
 ```
 
 ## License
