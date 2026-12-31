@@ -1,0 +1,23 @@
+Template: tinysonic/music_dirs
+Type: string
+Description: Music folders
+ Folders that hold your music, separated by commas, for example
+ /srv/music. The server reads them as the tinysonic user.
+
+Template: tinysonic/base_url
+Type: string
+Description: Public address
+ The address clients use to reach the server, for example
+ https://music.example.com or http://192.168.1.10:4533.
+
+Template: tinysonic/port
+Type: string
+Description: Port
+ The TCP port tinysonic listens on.
+
+Template: tinysonic/proxy
+Type: boolean
+Default: false
+Description: Behind a reverse proxy?
+ Answer yes if a web server on this machine forwards requests to
+ tinysonic. The server then listens only on 127.0.0.1 and trusts it.

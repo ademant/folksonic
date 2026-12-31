@@ -1,0 +1,10 @@
+---
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart tinysonic
+  ansible.builtin.systemd:
+    name: tinysonic
+    state: restarted
+  when: tinysonic_check is defined and tinysonic_check.rc == 0

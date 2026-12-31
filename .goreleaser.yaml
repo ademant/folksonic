@@ -24,6 +24,8 @@ archives:
       - deploy/package/tinysonic.toml
       - deploy/package/postinstall.sh
       - deploy/package/install.sh
+      - deploy/package/detect.sh
+      - deploy/package/render.sh
       - README.md
       - LICENSE
 
@@ -49,5 +51,14 @@ nfpms:
       - src: deploy/package/tinysonic.toml
         dst: /etc/tinysonic/tinysonic.toml
         type: config|noreplace
+      - src: deploy/package/detect.sh
+        dst: /usr/lib/tinysonic/detect.sh
+      - src: deploy/package/render.sh
+        dst: /usr/lib/tinysonic/render.sh
     scripts:
       postinstall: deploy/package/postinstall.sh
+    overrides:
+      deb:
+        depends: [debconf]
+        scripts:
+          templates: deploy/package/debian/templates

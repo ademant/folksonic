@@ -1,0 +1,118 @@
+---
+- name: Check for an existing config
+  ansible.builtin.stat:
+    path: "{{ tinysonic_config_path }}"
+  register: tinysonic_config
+
+- name: Detect defaults on this host
+  ansible.builtin.set_fact:
+    tinysonic_base_url_default: >-
+      {{ ('https://' ~ ansible_fqdn)
+         if (lookup('ansible.builtin.fileglob', '/etc/letsencrypt/live/' ~ ansible_fqdn, errors='ignore') | length > 0)
+         else ('http://' ~ ansible_fqdn ~ ':' ~ tinysonic_port) }}
+
+- name: Ask for values that are missing (new install only)
+  ansible.builtin.pause:
+    prompt: "Music folders, comma-separated [/srv/music]"
+  register: tinysonic_ask_music
+  when: not tinysonic_config.stat.exists and tinysonic_music_dirs | length == 0
+
+- name: Ask for the public address (new install only)
+  ansible.builtin.pause:
+    prompt: "Public address [{{ tinysonic_base_url_default }}]"
+  register: tinysonic_ask_base
+  when: not tinysonic_config.stat.exists and tinysonic_base_url | length == 0
+
+- name: Apply the answers and the defaults (new install only; a value given with -e wins)
+  ansible.builtin.set_fact:
+    tinysonic_music_dirs: >-
+      {{ tinysonic_music_dirs if tinysonic_music_dirs | length > 0
+         else ((tinysonic_ask_music.user_input | default('')) | trim or '/srv/music') }}
+    tinysonic_base_url: >-
+      {{ tinysonic_base_url if tinysonic_base_url | length > 0
+         else ((tinysonic_ask_base.user_input | default('')) | trim or tinysonic_base_url_default) }}
+  when: not tinysonic_config.stat.exists
+
+- name: Create the service user and directories
+  block:
+    - name: Create the tinysonic user
+      ansible.builtin.user:
+        name: tinysonic
+        system: true
+        home: "{{ tinysonic_state_dir }}"
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Create the config and state directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /etc/tinysonic, owner: root, group: tinysonic, mode: "0750"}
+        - {path: "{{ tinysonic_state_dir }}", owner: tinysonic, group: tinysonic, mode: "0750"}
+
+- name: Download the release archive
+  ansible.builtin.unarchive:
+    src: "{{ tinysonic_release_url }}"
+    dest: /tmp
+    remote_src: true
+    include: tinysonic
+  register: tinysonic_archive
+  changed_when: false
+
+- name: Install the binary
+  ansible.builtin.copy:
+    src: /tmp/tinysonic
+    dest: /usr/bin/tinysonic
+    owner: root
+    group: root
+    mode: "0755"
+    remote_src: true
+  notify: Restart tinysonic
+
+- name: Install the systemd unit
+  ansible.builtin.copy:
+    src: "{{ tinysonic_unit_src }}"
+    dest: /lib/systemd/system/tinysonic.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart tinysonic
+
+- name: Write the config (new install only)
+  ansible.builtin.template:
+    src: tinysonic.toml.j2
+    dest: "{{ tinysonic_config_path }}"
+    owner: root
+    group: tinysonic
+    mode: "0640"
+    force: false
+  vars:
+    tinysonic_music_dirs_list: "{{ tinysonic_music_dirs.split(',') | map('trim') | reject('equalto', '') | list }}"
+  no_log: "{{ tinysonic_password | length > 0 }}"
+
+- name: Check the config with the server's own loader
+  ansible.builtin.command:
+    cmd: /usr/bin/tinysonic config check -c {{ tinysonic_config_path }}
+  register: tinysonic_check
+  changed_when: false
+  failed_when: false
+
+- name: Enable and start only a valid config
+  ansible.builtin.systemd:
+    name: tinysonic
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: tinysonic_check.rc == 0
+  notify: Restart tinysonic
+
+- name: Report a config that still needs editing
+  ansible.builtin.debug:
+    msg: "{{ tinysonic_config_path }} did not pass the check; edit it, then rerun this playbook."
+  when: tinysonic_check.rc != 0
