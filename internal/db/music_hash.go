@@ -42,3 +42,10 @@ func addColumn(tx *sql.Tx, table, column string) error {
 // it was read with. Unknown (NULL) makes the next scan read the songs that have
 // such files once more.
 func migrateSidecars(tx *sql.Tx) error { return addColumn(tx, "songs", "sidecars TEXT") }
+
+// migrateVideos (#281) makes the next scan look at the MP4 files again, so that
+// videos added by earlier versions are removed.
+func migrateVideos(tx *sql.Tx) error {
+	_, err := tx.Exec("UPDATE songs SET mtime = 0 WHERE suffix IN ('mp4', 'm4a', 'aac', 'alac')")
+	return err
+}

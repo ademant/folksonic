@@ -383,10 +383,7 @@ func (s *State) APILibraryScan(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !decodeBody(w, r, &body) {
 		return
 	}
-	s.jobs.mu.Lock()
-	busy := s.jobs.active || s.Progress == nil || !s.Progress.Begin()
-	s.jobs.mu.Unlock()
-	if busy {
+	if !s.beginScan() {
 		writeAPIErrorCode(w, http.StatusConflict, codeJobRunning, errBusy.Error())
 		return
 	}

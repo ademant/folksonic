@@ -497,7 +497,7 @@ func (s *State) StartScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 50, "only librarians can start a library scan")
 		return
 	}
-	if s.jobs.running() || !s.Progress.Begin() {
+	if !s.beginScan() {
 		writeOK(w, J{
 			"scanStatus": J{
 				"scanning": s.Progress.Running(),

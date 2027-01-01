@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -53,7 +54,7 @@ func (w *watcher) run(ctx context.Context) error {
 	defer w.fs.Close()
 
 	for _, root := range w.roots {
-		w.progress.watchFailures.Add(int64(addRecursive(w.fs, root)))
+		w.progress.watchFailures.Add(int64(addRecursive(w.fs, w.roots, w.progress.rules, root)))
 	}
 	logging.Infof("watch: monitoring %d music director(ies) for changes (%d directories not watched)", len(w.roots), w.progress.WatchFailures())
 
@@ -127,7 +128,29 @@ func (w *watcher) readBeside(dir string) {
 	}
 }
 
+// applyMarker follows a marker file that was added to dir or removed (#269).
+func (w *watcher) applyMarker(dir string) {
+	if !w.progress.rules.excluded(w.roots, dir) {
+		w.progress.watchFailures.Add(int64(addRecursive(w.fs, w.roots, w.progress.rules, dir)))
+		w.progress.rules.walkAudio(w.roots, dir, make(map[string]bool), w.schedule)
+		return
+	}
+	paths, err := songPathsUnder(w.pool, dir)
+	if err != nil {
+		logging.Errorf("watch: songs below %s: %v", dir, err)
+		return
+	}
+	paths = slices.DeleteFunc(paths, func(p string) bool { return !w.progress.rules.excluded(w.roots, p) })
+	if n := removeSongs(w.pool, paths, w.progress); n > 0 {
+		logging.Infof("watch: %s is excluded by %s; removed its %d songs", dir, ignoreMarker, n)
+	}
+}
+
 func (w *watcher) handleEvent(ev fsnotify.Event) {
+	if filepath.Base(ev.Name) == ignoreMarker && ev.Op&(fsnotify.Create|fsnotify.Remove|fsnotify.Rename) != 0 {
+		w.changed.schedule(ev.Name, func() { w.applyMarker(filepath.Dir(ev.Name)) })
+		return
+	}
 	if isSidecar(ev.Name) && ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0 {
 		dir := filepath.Dir(ev.Name)
 		// The key is no path of an audio file.
@@ -147,8 +170,8 @@ func (w *watcher) handleEvent(ev fsnotify.Event) {
 				logging.Warnf("watch: skipping %s: it leads outside the music folders", ev.Name)
 				return
 			}
-			w.progress.watchFailures.Add(int64(addRecursive(w.fs, ev.Name)))
-			walkAudio(w.roots, ev.Name, make(map[string]bool), w.schedule)
+			w.progress.watchFailures.Add(int64(addRecursive(w.fs, w.roots, w.progress.rules, ev.Name)))
+			w.progress.rules.walkAudio(w.roots, ev.Name, make(map[string]bool), w.schedule)
 			return
 		}
 		if hasAudioExt(ev.Name) {
@@ -260,7 +283,7 @@ var watchScans = make(chan struct{}, 2)
 
 func (w *watcher) read(path string) {
 	// File may have vanished between event and debounce fire.
-	if _, err := os.Stat(path); err != nil {
+	if _, err := os.Stat(path); err != nil || w.progress.rules.excluded(w.roots, path) {
 		return
 	}
 	watchScans <- struct{}{}
@@ -305,8 +328,10 @@ func (w *watcher) read(path string) {
 // addRecursive watches root and every directory below it. It returns how many
 // directories could not be watched, for example at the inotify watch limit.
 // Those directories stay out of sync until the next restart, so the count is
-// surfaced in getScanStatus rather than only written to the log.
-func addRecursive(w *fsnotify.Watcher, root string) int {
+// surfaced in getScanStatus rather than only written to the log. Excluded
+// folders are not watched, except for one with a marker file, to notice when the
+// marker goes.
+func addRecursive(w *fsnotify.Watcher, roots []string, rules Rules, root string) int {
 	failures := 0
 	_ = filepath.WalkDir(root, func(path string, dirEntry os.DirEntry, err error) error {
 		if err != nil {
@@ -318,9 +343,16 @@ func addRecursive(w *fsnotify.Watcher, root string) int {
 		if !dirEntry.IsDir() {
 			return nil
 		}
+		out := rules.excluded(roots, path)
+		if out && !marked(path) {
+			return filepath.SkipDir
+		}
 		if err := w.Add(path); err != nil {
 			logging.Warnf("watch add %s: %v", path, err)
 			failures++
+		}
+		if out {
+			return filepath.SkipDir
 		}
 		return nil
 	})
