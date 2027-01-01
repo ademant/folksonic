@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -226,7 +227,13 @@ func (s *State) GetRadioSongs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 10, "Required parameter is missing: id")
 		return
 	}
-	count := int(clamp(intParam(r, "count", 10), 1, radioMaxCount))
+	count := 10
+	if v := queryFirst(r, "count"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			count = n
+		}
+	}
+	count = int(clamp(int64(count), 1, radioMaxCount))
 	now := time.Now()
 	sess := s.radios.get(id, caller.ID, now)
 	if sess == nil {
