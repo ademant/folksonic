@@ -97,6 +97,12 @@ covers_dir = "covers"
 # max_streams          = 64
 # max_streams_per_user = 8
 
+# On-request transcoding for stream (maxBitRate, format, timeOffset), needs ffmpeg_path.
+# [transcoding]
+# enabled        = true
+# formats        = ["opus", "mp3"]
+# max_concurrent = 2
+
 # SQLite page cache per connection, in MiB (at least 1). Small by default for a shared host.
 # db_cache_mb = 4
 

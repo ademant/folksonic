@@ -1083,6 +1083,14 @@ func (s *State) Stream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 0, "could not read file")
 		return
 	}
+	// A transcode is served only when asked for (format, maxBitRate or
+	// timeOffset, #245); everything else keeps the original and its ranges.
+	if spec, ok := s.transcodeFor(r, id); ok {
+		if ffmpeg, ok := s.ffmpegFor(); ok {
+			s.serveTranscode(w, r, f, spec, ffmpeg)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Accept-Ranges", "bytes")
 	http.ServeContent(idleWriter{ResponseWriter: w, rc: http.NewResponseController(w)}, r, path, st.ModTime(), f)
