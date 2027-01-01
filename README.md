@@ -70,9 +70,20 @@ things follow:
   transparent pixels. Covers over 25 million pixels are not resized. Covers carry
   an ETag, so a client that sends `If-None-Match` gets `304 Not Modified`.
   Lyrics over 256 KiB are not stored (#198).
-- A file is read again when its mtime, size or millisecond mtime changed, so
-  a same-size rewrite within one second is picked up (#198).
-- Stable IDs (`ar-…` / `al-…` / `so-…`) derived from tag content with SHA-256
+- A file is read again when its size, its modification time (in milliseconds) or,
+  on Linux, its change time (ctime) differs. An edit by a tag editor that puts
+  the modification time back is noticed too (#198, #283). After a recursive
+  `chown` or a restored backup, one scan reads every file again.
+- A song keeps its ID when its file is renamed, moved or retagged, even all at
+  once, so stars, playlists, play counts and analysis stay with it (#282). Files
+  are recognised by a hash of their audio without the tags (FLAC, MP3, M4A, WAV,
+  Ogg Vorbis and Opus), calculated in the background, and by size and
+  modification time where there is no hash. A copy is a new song. This also
+  holds when the whole music folder moves and `music_dirs` is changed with it.
+- Correcting an album's or artist's name moves its stars to the new name and
+  removes the empty entry (#262).
+- Stable IDs: `ar-…` and `al-…` derived from tag content, `so-…` from the path
+  at which a song was first found, with SHA-256
   (32 hex characters), so re-scans are idempotent and clients keep their
   bookmarks. Changing the scheme clears the library once; the next scan rebuilds
   it, and starred items and playlist entries are removed. The current scheme is
@@ -849,8 +860,9 @@ chooses it before folksonic or another service when memory runs out.
   `KEY` or `TKEY`) are stored by the scan. A tool's result replaces the
   stored value of each feature assigned to it. Files are never written.
 - **Rescans.** Each song records its file's size and modification time. A
-  file whose size or mtime changed loses its results, and the tools run
-  again. An unchanged file keeps them, also when its tags are re-read.
+  file whose audio changed loses its results, and the tools run again. New
+  tags keep them: the audio is compared by its hash (#283), and by size and
+  mtime for a song that has no hash yet.
 - **Failures** are stored with the error and not retried by later scans. A
   recalculation retries them.
 - **Interrupted runs.** Before a tool starts, the attempt is counted in

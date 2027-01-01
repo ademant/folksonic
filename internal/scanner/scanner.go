@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,6 +39,9 @@ type Progress struct {
 	// what it cached about it (#197).
 	songChange atomic.Pointer[func(id string)]
 	removals   removalGuard
+	// hashing is set while HashPending runs, hashAgain when it was called
+	// meanwhile.
+	hashing, hashAgain atomic.Bool
 }
 
 // SetSongChanged registers fn to run with the id of every song that was
@@ -98,6 +102,23 @@ const (
 	resultFailed
 )
 
+// indexer reads files into the library, for one scan or one watcher.
+type indexer struct {
+	pool      *sql.DB
+	roots     []string
+	coversDir string
+	songTags  []string
+	progress  *Progress
+	retags    retagLog
+
+	mu     sync.Mutex
+	hashes map[string]string // music hashes calculated for moves, by path
+}
+
+func newIndexer(pool *sql.DB, roots []string, coversDir string, songTags []string, progress *Progress) *indexer {
+	return &indexer{pool: pool, roots: roots, coversDir: coversDir, songTags: songTags, progress: progress, hashes: map[string]string{}}
+}
+
 // Scan indexes every audio file under each root directory. A file reached
 // through two roots (nested roots, or a symlink) is indexed once.
 //
@@ -120,30 +141,11 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	var stats Stats
 	seen := make(map[string]bool)
 	visited := make(map[string]bool)
-	var completeRoots, unreadRoots []string
+	var completeRoots, unreadRoots, paths []string
 	for _, root := range roots {
 		failures := walkAudio(roots, root, visited, func(path string) {
 			seen[path] = true
-			stats.Scanned++
-			progress.count.Store(int64(stats.Scanned))
-			switch res, perr := processFile(pool, roots, path, coversDir, songTags); {
-			case res == resultFailed:
-				if perr != nil {
-					logging.Warnf("scan %s: %v", path, perr)
-				}
-				stats.Failed++
-			case perr != nil:
-				logging.Warnf("scan %s: %v", path, perr)
-				stats.Skipped++
-			case res == resultInserted:
-				stats.Inserted++
-				progress.songChanged(SongID(path))
-			case res == resultUpdated:
-				stats.Updated++
-				progress.songChanged(SongID(path))
-			case res == resultSkipped:
-				stats.Skipped++
-			}
+			paths = append(paths, path)
 		})
 		if failures == 0 {
 			completeRoots = append(completeRoots, root)
@@ -151,6 +153,38 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 			unreadRoots = append(unreadRoots, root)
 			logging.Warnf("scan: %s: %d unreadable directories, its missing songs are kept", root, failures)
 		}
+	}
+	ix := newIndexer(pool, roots, coversDir, songTags, progress)
+	// Before any file is read as a new song: it may be one that was moved.
+	if err := ix.relocateMoved(paths, completeRoots, unreadRoots, confirmed); err != nil {
+		return stats, fmt.Errorf("looking for moved files: %w", err)
+	}
+	for _, path := range paths {
+		stats.Scanned++
+		progress.count.Store(int64(stats.Scanned))
+		switch res, id, perr := ix.process(path); {
+		case res == resultFailed:
+			if perr != nil {
+				logging.Warnf("scan %s: %v", path, perr)
+			}
+			stats.Failed++
+		case perr != nil:
+			logging.Warnf("scan %s: %v", path, perr)
+			stats.Skipped++
+		case res == resultInserted:
+			stats.Inserted++
+			progress.songChanged(id)
+		case res == resultUpdated:
+			stats.Updated++
+			progress.songChanged(id)
+		case res == resultSkipped:
+			stats.Skipped++
+		}
+	}
+	// Before songs are removed, so the star of a renamed album is moved and
+	// not removed with the album's last song.
+	if err := ix.retags.settle(pool); err != nil {
+		logging.Errorf("scan: removing empty albums and artists: %v", err)
 	}
 	// Songs whose files vanished while the server was down are removed only
 	// under roots that were read completely.
@@ -164,6 +198,9 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	progress.setBlocked(blocked)
 	stats.Blocked = blocked
 	stats.Pruned = removeSongs(pool, gone, progress)
+	if n := countOutside(pool, roots); n > 0 {
+		logging.Warnf("scan: %d songs are in no configured music folder; they keep their data, and get their files back when the folder is added to music_dirs or the files are found in another one", n)
+	}
 	if err := pruneFailures(pool, prunedRoots, seen); err != nil {
 		logging.Errorf("scan: pruning recorded failures: %v", err)
 	}
@@ -175,6 +212,22 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	logging.Infof("scan complete: %d scanned, %d inserted, %d updated, %d skipped, %d removed, %d not readable",
 		stats.Scanned, stats.Inserted, stats.Updated, stats.Skipped, stats.Pruned, stats.Failed)
 	return stats, nil
+}
+
+// countOutside counts the songs whose path is below none of the roots.
+func countOutside(pool *sql.DB, roots []string) int {
+	songs, err := storedSongs(pool, "1=1")
+	if err != nil {
+		logging.Errorf("scan: %v", err)
+		return 0
+	}
+	n := 0
+	for _, s := range songs {
+		if !underAny(roots, s.path) {
+			n++
+		}
+	}
+	return n
 }
 
 // removeSongs removes the songs at paths, along with any album or artist left
@@ -270,75 +323,104 @@ type extracted struct {
 	Audio         audioTags
 }
 
-func processFile(pool *sql.DB, roots []string, path, coversDir string, songTags []string) (processResult, error) {
+// process reads the file at path into the library, unless it is unchanged, and
+// returns the song's ID.
+func (ix *indexer) process(path string) (processResult, string, error) {
+	pool := ix.pool
+	defer ix.forgetHash(path)
 	// The watcher hands in paths the walk never saw (#177).
-	if !Contained(roots, path) {
-		return 0, fmt.Errorf("%s: %w", path, ErrOutsideMusic)
+	if !Contained(ix.roots, path) {
+		return 0, "", fmt.Errorf("%s: %w", path, ErrOutsideMusic)
 	}
 	meta, err := os.Stat(path)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	mtime := meta.ModTime().Unix()
 	filesize := meta.Size()
+	mtimeMs := meta.ModTime().UnixMilli()
+	var ctime sql.NullInt64
+	ctime.Int64, ctime.Valid = changeTime(meta)
 
-	var existingMtime, oldSize, oldMtimeMs sql.NullInt64
-	err = pool.QueryRow("SELECT mtime, file_size, file_mtime_ms FROM songs WHERE path = ?", path).
-		Scan(&existingMtime, &oldSize, &oldMtimeMs)
+	var oldID string
+	var oldMtime, oldSize, oldMtimeMs, oldCtime sql.NullInt64
+	var oldHash sql.NullString
+	err = pool.QueryRow("SELECT id, mtime, file_size, file_mtime_ms, file_ctime_ns, music_hash FROM songs WHERE path = ?", path).
+		Scan(&oldID, &oldMtime, &oldSize, &oldMtimeMs, &oldCtime, &oldHash)
+	sameFile := oldSize.Valid && oldMtimeMs.Valid && oldSize.Int64 == filesize && oldMtimeMs.Int64 == mtimeMs
 	switch {
 	case err == nil:
-		// Unchanged only if the second-level mtime, and the size and
-		// millisecond mtime where they are recorded, all match: a same-size
-		// rewrite within the same second is still read again (#198).
-		if existingMtime.Valid && existingMtime.Int64 == mtime &&
+		// Unchanged only if the second-level mtime, and the size, millisecond
+		// mtime and ctime where they are recorded, all match: a same-size
+		// rewrite within the same second is still read again (#198), and so is
+		// an edit by a program that restores the mtime (#283).
+		if oldMtime.Valid && oldMtime.Int64 == mtime &&
 			(!oldSize.Valid || oldSize.Int64 == filesize) &&
-			(!oldMtimeMs.Valid || oldMtimeMs.Int64 == meta.ModTime().UnixMilli()) {
-			return resultSkipped, nil
+			(!oldMtimeMs.Valid || oldMtimeMs.Int64 == mtimeMs) &&
+			(!oldCtime.Valid || !ctime.Valid || oldCtime.Int64 == ctime.Int64) {
+			if ctime.Valid && !oldCtime.Valid {
+				if _, err := pool.Exec("UPDATE songs SET file_ctime_ns = ? WHERE id = ? AND path = ?", ctime, oldID, path); err != nil {
+					return 0, "", err
+				}
+			}
+			return resultSkipped, oldID, nil
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		// new file
 	default:
-		return 0, err
+		return 0, "", err
 	}
 
-	// The audio counts as changed unless size and mtime (ms) are known and
-	// equal. Only then are analysis results kept: a re-read forced by a
-	// migration (mtime = 0) or a tag-only edit that keeps both does not cost
-	// the track its analysis. An unknown fingerprint (songs added before it
-	// was recorded) also counts as changed; such songs have no results yet.
-	mtimeMs := meta.ModTime().UnixMilli()
-	audioChanged := !(oldSize.Valid && oldMtimeMs.Valid && oldSize.Int64 == filesize && oldMtimeMs.Int64 == mtimeMs)
-
 	// A file that failed before is retried only once it changed (#219).
-	if known, err := knownFailure(pool, path, filesize, mtimeMs); err != nil {
-		return 0, err
+	if known, err := knownFailure(pool, path, filesize, mtimeMs, ctime); err != nil {
+		return 0, "", err
 	} else if known {
-		return resultFailed, nil
+		return resultFailed, oldID, nil
 	}
 	// Its content must be audio, whatever its name says, before a parser
 	// sees it; audio under another format's extension is indexed as what it
 	// is (#219).
 	kind, err := sniffFile(path)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
 	suffix, isAudio, mismatch := resolveSuffix(ext, kind)
 	if !isAudio {
-		recordFailure(pool, path, filesize, mtimeMs, ErrNotAudio)
-		return resultFailed, fmt.Errorf("%w: its content is no audio format", ErrNotAudio)
+		recordFailure(pool, path, filesize, mtimeMs, ctime, ErrNotAudio)
+		return resultFailed, oldID, fmt.Errorf("%w: its content is no audio format", ErrNotAudio)
 	}
 	if mismatch {
 		logging.Warnf("scan %s: named .%s but holds %s; indexed as %s", path, ext, kind, suffix)
 	}
 
-	ex, err := safeExtract(roots, path, filesize, coversDir, songTags, suffix)
+	ex, err := safeExtract(ix.roots, path, filesize, ix.coversDir, ix.songTags, suffix)
 	if errors.Is(err, errParserPanic) {
-		recordFailure(pool, path, filesize, mtimeMs, err)
-		return resultFailed, err
+		recordFailure(pool, path, filesize, mtimeMs, ctime, err)
+		return resultFailed, oldID, err
 	}
 	if err != nil {
-		return 0, err
+		return 0, "", err
+	}
+
+	// The music hash tells new audio from new tags (#283). It is calculated here
+	// when there is one to compare with, and for FLAC, where it is in the
+	// header. Otherwise HashPending adds it later.
+	hash := oldHash
+	if hash.Valid && hash.String != noMusicHash && !(sameFile && oldCtime == ctime) || kind == kindFLAC {
+		hash = sql.NullString{String: ix.hashOf(path), Valid: true}
+	} else if !sameFile {
+		// The search for moved files may have calculated it already.
+		hash = ix.cachedHash(path)
+	}
+	// Analysis results and a calculated BPM are kept while the audio is the
+	// same. Without both hashes, equal size and mtime (ms) mean the same audio;
+	// a ctime of its own does not count, since chmod changes it too. An unknown
+	// size (songs added before it was recorded) counts as changed; such songs
+	// have no results yet.
+	audioChanged := !sameFile
+	if oldHash.Valid && oldHash.String != noMusicHash && hash.Valid && hash.String != noMusicHash {
+		audioChanged = oldHash.String != hash.String
 	}
 
 	displayArtist := ex.AlbumArtist
@@ -347,11 +429,10 @@ func processFile(pool *sql.DB, roots []string, path, coversDir string, songTags 
 	}
 	artistID := ArtistID(displayArtist)
 	albumID := AlbumID(displayArtist, ex.Album, ex.Year)
-	songID := SongID(path)
 
 	tx, err := pool.Begin()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer tx.Rollback()
 
@@ -362,7 +443,7 @@ func processFile(pool *sql.DB, roots []string, path, coversDir string, songTags 
 		   mbid = COALESCE(excluded.mbid, artists.mbid)`,
 		artistID, displayArtist, strings.ToLower(displayArtist), ex.ArtistMBID,
 	); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	if _, err := tx.Exec(
@@ -377,14 +458,18 @@ func processFile(pool *sql.DB, roots []string, path, coversDir string, songTags 
 		   mbid = COALESCE(excluded.mbid, albums.mbid)`,
 		albumID, ex.Album, displayArtist, artistID, ex.Year, ex.CoverFilename, ex.AlbumMBID,
 	); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
-	var existedCount int64
-	if err := tx.QueryRow("SELECT COUNT(*) FROM songs WHERE id = ?", songID).Scan(&existedCount); err != nil {
-		return 0, err
+	var songID, oldAlbumID, oldArtistID string
+	err = tx.QueryRow("SELECT id, album_id, artist_id FROM songs WHERE path = ?", path).Scan(&songID, &oldAlbumID, &oldArtistID)
+	existed := err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		songID, err = freeSongID(tx, path)
 	}
-	existed := existedCount > 0
+	if err != nil {
+		return 0, "", err
+	}
 
 	yearOpt := sql.NullInt64{}
 	if ex.Year > 0 {
@@ -403,8 +488,8 @@ func processFile(pool *sql.DB, roots []string, path, coversDir string, songTags 
 		   (id, path, title, artist, artist_id, album, album_id, genre, track_number,
 		    disc_number, year, duration_ms, bitrate, filesize, suffix, content_type, cover_art, mtime, mbid, tags, created_at,
 		    rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rg_base_gain, meter,
-		    bpm, bpm_source, bpm_at, file_size, file_mtime_ms)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		    bpm, bpm_source, bpm_at, file_size, file_mtime_ms, music_hash, file_ctime_ns)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   path = excluded.path,
 		   title = excluded.title,
@@ -434,56 +519,72 @@ func processFile(pool *sql.DB, roots []string, path, coversDir string, songTags 
 		   meter = excluded.meter,
 		   file_size = excluded.file_size,
 		   file_mtime_ms = excluded.file_mtime_ms,
+		   music_hash = excluded.music_hash,
+		   file_ctime_ns = excluded.file_ctime_ns,
 		   -- A BPM from an assigned analysis tool (bpm_source is the tool's
-		   -- name) is kept while the audio is unchanged (?33 is 1 when it
+		   -- name) is kept while the audio is unchanged (?35 is 1 when it
 		   -- changed); the tool runs again otherwise. Apart from that a BPM tag
 		   -- always wins. A calculated BPM survives a re-read while the audio or
 		   -- at least its length is unchanged (tag edits, forced re-reads, also
 		   -- one that corrects the length, #274), and is cleared when the
 		   -- recording changed.
-		   bpm = CASE WHEN ?33 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
+		   bpm = CASE WHEN ?35 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
 		              WHEN excluded.bpm IS NOT NULL THEN excluded.bpm
-		              WHEN songs.bpm_source = 'calc' AND (?33 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
-		   bpm_source = CASE WHEN ?33 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
+		              WHEN songs.bpm_source = 'calc' AND (?35 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
+		   bpm_source = CASE WHEN ?35 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
 		              WHEN excluded.bpm IS NOT NULL THEN 'tag'
-		              WHEN songs.bpm_source = 'calc' AND (?33 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
-		   bpm_confidence = CASE WHEN ?33 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
+		              WHEN songs.bpm_source = 'calc' AND (?35 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
+		   bpm_confidence = CASE WHEN ?35 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
 		              WHEN excluded.bpm IS NULL AND songs.bpm_source = 'calc'
-		              AND (?33 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
-		   bpm_at = CASE WHEN ?33 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
+		              AND (?35 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
+		   bpm_at = CASE WHEN ?35 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
 		              WHEN excluded.bpm IS NOT NULL THEN
 		                   CASE WHEN songs.bpm_source = 'tag' AND songs.bpm = excluded.bpm THEN songs.bpm_at ELSE excluded.bpm_at END
-		              WHEN songs.bpm_source = 'calc' AND (?33 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
+		              WHEN songs.bpm_source = 'calc' AND (?35 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
 		songID, path, ex.Title, ex.Artist, artistID, ex.Album, albumID,
 		ex.Genre, ex.Track, ex.Disc, yearOpt, ex.DurationMs, ex.Bitrate,
 		filesize, ex.Suffix, ex.ContentType, ex.CoverFilename, mtime, ex.TrackMBID, ex.Tags,
 		now,
 		au.TrackGain, au.AlbumGain, au.TrackPeak, au.AlbumPeak, au.BaseGain, au.Meter,
-		au.BPM, bpmSource, bpmAt, filesize, mtimeMs, boolInt(audioChanged),
+		au.BPM, bpmSource, bpmAt, filesize, mtimeMs, hash, ctime, boolInt(audioChanged),
 	); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := storeTagValues(tx, songID, au, existed && audioChanged); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := storeLyrics(tx, songID, ex.Lyrics); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := markModified(tx); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	// Readable now, so a failure recorded for an earlier version is done.
 	if _, err := tx.Exec("DELETE FROM scan_failures WHERE path = ?", path); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if existed {
-		return resultUpdated, nil
+		ix.retags.add(oldAlbumID, albumID, oldArtistID, artistID)
+		return resultUpdated, songID, nil
 	}
-	return resultInserted, nil
+	return resultInserted, songID, nil
+}
+
+// freeSongID is the ID for a new song at path. The one derived from the path
+// may belong to a song that was moved away from it; then another one is used.
+func freeSongID(tx *sql.Tx, path string) (string, error) {
+	id := SongID(path)
+	for i := 2; ; i++ {
+		var n int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM songs WHERE id = ?", id).Scan(&n); err != nil || n == 0 {
+			return id, err
+		}
+		id = SongID(fmt.Sprintf("%s\x00%d", path, i))
+	}
 }
 
 // extractMetadata reads tags, duration and cover of the file at path, which

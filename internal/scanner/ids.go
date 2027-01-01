@@ -22,6 +22,8 @@ func AlbumID(artist, album string, year int64) string {
 	return "al-" + idHash(fmt.Sprintf("%s|%s|%d", strings.ToLower(artist), strings.ToLower(album), year))
 }
 
+// SongID derives the ID of a song when it is added at path. It is not the ID of
+// whatever song is at path now: a song keeps its ID when its file moves (#282).
 func SongID(path string) string {
 	return "so-" + idHash(path)
 }
