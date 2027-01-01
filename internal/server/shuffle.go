@@ -48,9 +48,10 @@ func shuffledIDs(ids []string, seed string, size, offset int64) []string {
 	slices.SortFunc(list, func(a, b keyed) int {
 		return cmp.Or(cmp.Compare(a.key, b.key), strings.Compare(a.id, b.id))
 	})
-	out := make([]string, 0, size)
-	for _, k := range pageSlice(list, page{size: size, offset: offset, set: true}) {
-		out = append(out, k.id)
+	part := pageSlice(list, page{size: size, offset: offset, set: true})
+	out := make([]string, len(part))
+	for i, k := range part {
+		out[i] = k.id
 	}
 	return out
 }
