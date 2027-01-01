@@ -38,6 +38,9 @@ type Progress struct {
 	// what it cached about it (#197).
 	songChange atomic.Pointer[func(id string)]
 	removals   removalGuard
+	rules      Rules // what is left out of the library
+	// lastEnd is when the last scan ended, in Unix milliseconds.
+	lastEnd atomic.Int64
 	// hashing is set while HashPending runs, hashAgain when it was called
 	// meanwhile.
 	hashing, hashAgain atomic.Bool
@@ -65,6 +68,14 @@ func (p *Progress) changed() {
 	if fn := p.afterChange.Load(); fn != nil {
 		go (*fn)()
 	}
+}
+
+// LastEnd is when the last scan of this process ended, zero before that.
+func (p *Progress) LastEnd() time.Time {
+	if ms := p.lastEnd.Load(); ms != 0 {
+		return time.UnixMilli(ms)
+	}
+	return time.Time{}
 }
 
 func (p *Progress) Running() bool { return p.running.Load() }
@@ -132,6 +143,7 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	progress.count.Store(0)
 	defer progress.changed() // runs after the slot is released
 	defer progress.running.Store(false)
+	defer func() { progress.lastEnd.Store(time.Now().UnixMilli()) }()
 	confirmed := progress.takeConfirmation()
 
 	if err := os.MkdirAll(coversDir, 0o755); err != nil {
@@ -143,7 +155,7 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	visited := make(map[string]bool)
 	var completeRoots, unreadRoots, paths []string
 	for _, root := range roots {
-		failures := walkAudio(roots, root, visited, func(path string) {
+		failures := progress.rules.walkAudio(roots, root, visited, func(path string) {
 			seen[path] = true
 			paths = append(paths, path)
 		})
@@ -254,8 +266,9 @@ func removeSongs(pool *sql.DB, paths []string, progress *Progress) int {
 // #177); a link that leads outside is skipped with a warning. Cycles are
 // broken by tracking the canonical (symlink-resolved) path of every
 // directory we descend into. It returns how many directories could not be
-// read; a non-zero count means the walk is incomplete.
-func walkAudio(roots []string, dir string, visited map[string]bool, fn func(path string)) int {
+// read; a non-zero count means the walk is incomplete. What the rules exclude is
+// skipped and no failure.
+func (r Rules) walkAudio(roots []string, dir string, visited map[string]bool, fn func(path string)) int {
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return 1
@@ -265,6 +278,10 @@ func walkAudio(roots []string, dir string, visited map[string]bool, fn func(path
 	}
 	if !Contained(roots, dir) {
 		logging.Warnf("scan: skipping %s: it leads outside the music folders", dir)
+		return 0
+	}
+	if r.excluded(roots, dir) {
+		logging.Debugf("scan: %s is excluded", dir)
 		return 0
 	}
 	visited[real] = true
@@ -284,8 +301,8 @@ func walkAudio(roots []string, dir string, visited map[string]bool, fn func(path
 		}
 		switch {
 		case info.IsDir():
-			failures += walkAudio(roots, full, visited, fn)
-		case info.Mode().IsRegular() && hasAudioExt(full):
+			failures += r.walkAudio(roots, full, visited, fn)
+		case info.Mode().IsRegular() && hasAudioExt(full) && !r.excludedFile(roots, full):
 			// The directory is inside; only a file link can lead out.
 			if entry.Type()&os.ModeSymlink != 0 && !Contained(roots, full) {
 				logging.Warnf("scan: skipping %s: it links outside the music folders", full)
@@ -397,6 +414,21 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 	}
 	if mismatch {
 		logging.Warnf("scan %s: named .%s but holds %s; indexed as %s", path, ext, kind, suffix)
+	}
+
+	if kind == kindMP4 {
+		video, err := isVideo(path, filesize)
+		if err != nil {
+			return 0, "", err
+		}
+		if video {
+			recordFailure(pool, path, filesize, mtimeMs, ctime, errVideo)
+			// Versions before #281 added videos as songs.
+			if oldID != "" {
+				removeSongs(pool, []string{path}, ix.progress)
+			}
+			return resultFailed, oldID, fmt.Errorf("%w: files with a video track are left out", errVideo)
+		}
 	}
 
 	ex, err := safeExtract(ix.roots, path, filesize, ix.coversDir, ix.songTags, suffix)

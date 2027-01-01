@@ -211,37 +211,17 @@ func flacAudio(r io.ReaderAt) (md5 string, audio int64, err error) {
 // hashMP4 adds the content of every mdat box, which holds the audio.
 func hashMP4(h hash.Hash, r io.ReaderAt, size int64) error {
 	found := false
-	for off := int64(0); off+8 <= size; {
-		b, err := readBytes(r, off, 8)
-		if err != nil {
-			return err
+	err := mp4Boxes(r, 0, size, func(kind string, from, to int64) error {
+		if kind != "mdat" || from == to {
+			return nil
 		}
-		n, head := int64(binary.BigEndian.Uint32(b)), int64(8)
-		switch n {
-		case 0: // to the end of the file
-			n = size - off
-		case 1: // 64-bit size
-			l, err := readBytes(r, off+8, 8)
-			if err != nil {
-				return err
-			}
-			n, head = int64(binary.BigEndian.Uint64(l)), 16
-		}
-		if n < head || n > size-off {
-			return errNoMusicHash
-		}
-		if string(b[4:]) == "mdat" && n > head {
-			if err := hashRange(h, r, off+head, off+n); err != nil {
-				return err
-			}
-			found = true
-		}
-		off += n
-	}
-	if !found {
+		found = true
+		return hashRange(h, r, from, to)
+	})
+	if errors.Is(err, errMP4) || err == nil && !found {
 		return errNoMusicHash
 	}
-	return nil
+	return err
 }
 
 // hashWAV adds the data chunk.

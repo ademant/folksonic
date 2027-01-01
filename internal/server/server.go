@@ -235,6 +235,9 @@ func Start(ctx context.Context, cfg *config.Config, pool *sql.DB, progress *scan
 	go afterChange() // covers a startup scan that finished before this
 	progress.SetSongChanged(s.evictSong)
 	go s.preloadSongs(ctx)
+	if cfg.ScanEvery > 0 {
+		go s.scheduleScans(ctx, cfg.ScanEvery, time.Minute)
+	}
 	s.impressumHTML, s.impressumOK = renderImpressum(cfg.Site.ImpressumFile)
 	s.legacyPasswordOff = !cfg.LegacyPasswordAuth
 	if cfg.BaseURL == "" {

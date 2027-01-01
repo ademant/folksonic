@@ -81,6 +81,7 @@ func main() {
 	}
 
 	progress := &scanner.Progress{}
+	progress.SetRules(scanner.Rules{Exclude: cfg.ScanExclude, Hidden: cfg.ScanHidden})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

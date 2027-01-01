@@ -47,6 +47,7 @@ var migrations = []migration{
 	{"re-read AIFF, WavPack, AAC and WMA durations", migrateMoreDurations},
 	{"music hash and change time of files", migrateMusicHash},
 	{"cover and lyrics files beside songs", migrateSidecars},
+	{"look for videos among the songs", migrateVideos},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio

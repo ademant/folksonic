@@ -228,6 +228,9 @@ Configuration is checked at startup:
 | `base_path`         | URL prefix to serve under, such as `/folksonic`. Empty (default) serves from the root. See [Serving under a subpath](#serving-under-a-subpath). |
 | `allow_registration` | Enables `POST /api/register` without an invitation code. Default `false`. Invitation codes work either way. A taken username is answered with 409 `username_taken`; registration attempts count against the per-address sign-in limits, so probing names or invitation codes is slowed and then refused with 429 (#190). |
 | `song_tags`          | File tags exposed on songs, such as `["DANCE", "USE"]`. Only these names are read. Each song then carries `tinysonicTags`, and the `tinysonicSongTags` extension is advertised. Default empty. |
+| `scan_exclude`       | Files and folders left out of the library, as glob patterns such as `["samples", "x/live", "*-demo.*"]`. See [Leaving files out](#leaving-files-out). Default empty. |
+| `scan_hidden`        | Index files and folders whose name starts with a dot. Default `false`. |
+| `scan_interval`      | Scan again this long after the last scan ended, such as `"6h"`; at least `"5m"`. For music on a network drive, whose changes the file watcher does not see. A scan or analysis job that runs is waited for. Default `"0"`: only at startup, on request and through the watcher (#275). |
 | `ffmpeg_path`        | ffmpeg binary for BPM calculation and the `ffmpeg` analysis tool. Default: `ffmpeg` on `PATH`. Without ffmpeg, BPM calculation is unavailable and everything else works. |
 | `[analysis]` table   | Assigns analysis features (`bpm`, `beats`, `key`, `loudness`, `silence`, `waveform`, `fingerprint`, `onsets`, `rhythm`, `spectral`) to tools, with `[analysis.tools.<name>]` entries (`command`, `timeout`). Without the table, only BPM is calculated, by hand from the library page. See [Track analysis](#track-analysis). |
 | `ignored_articles`   | Leading words skipped when indexing and sorting artists in `getArtists`/`getIndexes`, separated by spaces, and announced as `ignoredArticles`. An article ending in `'` (`L'`) matches without a following space. Default `"The El La Las Le Les Los Il L' An A Die Das Ein"`; `""` disables it. |
@@ -1923,6 +1926,30 @@ Duration + bitrate are decoded per format:
 
 For the unsupported formats the file is still registered and streamed; only the
 UI duration display degrades.
+
+### Leaving files out
+
+These are not part of the library (#269, #281):
+
+- A folder with a file named `.tinysonicignore`, and everything below it.
+- What matches a pattern in `scan_exclude`. A pattern without a slash matches the
+  name of a file or folder at any depth; one with a slash matches the path from
+  the music folder, where `*` stands for one part of it. Everything below a
+  matching folder is left out. Upper and lower case differ.
+- Names that start with a dot, such as `.Trash-1000` and `.stversions`, unless
+  `scan_hidden` is set, and always the `._` files of macOS. Names that go on with
+  another dot or a digit (`...And Justice for All`, `.38 Special`) are titles and
+  not hidden.
+- MP4 files with a video track. Covers and chapter images do not count as video.
+  The file is listed among the unreadable ones with the reason `video file`.
+
+A folder listed in `music_dirs` is scanned in any case, unless the marker is in the
+folder itself.
+
+**Songs already in the library that are left out from now on are removed by the
+next scan, with their stars and playlist entries**, like songs whose files were
+deleted. The watcher follows a marker file within a second. Removing the marker
+brings the songs back, without their stars and playlist entries.
 
 ### Unreadable files
 

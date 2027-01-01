@@ -6,9 +6,11 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -36,6 +38,16 @@ type Config struct {
 	// SongTags lists the file tags exposed to clients (for example DANCE and
 	// USE). Normalised by Load to upper case, without duplicates.
 	SongTags []string `toml:"song_tags"`
+	// ScanExclude are glob patterns of files and folders left out of the
+	// library; see scanner.Rules. ScanHidden includes names that start with a
+	// dot (#269).
+	ScanExclude []string `toml:"scan_exclude"`
+	ScanHidden  bool     `toml:"scan_hidden"`
+	// ScanInterval is the time between two scheduled scans, a Go duration such
+	// as "6h". Empty or "0" means none (#275). ScanEvery is the value parsed by
+	// Load.
+	ScanInterval string        `toml:"scan_interval"`
+	ScanEvery    time.Duration `toml:"-"`
 	// IgnoredArticles are leading words skipped when indexing and sorting
 	// artists, separated by spaces. An article ending in an apostrophe (L')
 	// matches without a following space. Load sets the default.
@@ -205,6 +217,9 @@ func Load(path string) (*Config, error) {
 	if err := c.normaliseSongTags(); err != nil {
 		return nil, err
 	}
+	if err := c.normaliseScanRules(); err != nil {
+		return nil, err
+	}
 	if err := c.OIDC.validate(c.BaseURL); err != nil {
 		return nil, err
 	}
@@ -302,6 +317,38 @@ func Load(path string) (*Config, error) {
 			path, info.Mode().Perm(), path))
 	}
 	return c, nil
+}
+
+// MinScanInterval is the shortest scan_interval allowed.
+const MinScanInterval = 5 * time.Minute
+
+// normaliseScanRules checks scan_exclude and scan_interval.
+func (c *Config) normaliseScanRules() error {
+	for i, p := range c.ScanExclude {
+		p = strings.TrimSuffix(p, "/")
+		if _, err := pathpkg.Match(p, ""); err != nil || p == "" {
+			return fmt.Errorf("config: scan_exclude: %q is not a valid pattern", c.ScanExclude[i])
+		}
+		if strings.HasPrefix(p, "/") || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "./") {
+			return fmt.Errorf("config: scan_exclude: %q must be a name, or a path from the music folder without a leading slash", c.ScanExclude[i])
+		}
+		if strings.Contains(p, "**") {
+			return fmt.Errorf("config: scan_exclude: %q: ** is not supported; a pattern without a slash matches at every depth", c.ScanExclude[i])
+		}
+		c.ScanExclude[i] = p
+	}
+	if c.ScanInterval == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(c.ScanInterval)
+	if err != nil || d < 0 {
+		return fmt.Errorf("config: scan_interval %q is not a duration such as \"6h\", or \"0\" for none", c.ScanInterval)
+	}
+	if d > 0 && d < MinScanInterval {
+		return fmt.Errorf("config: scan_interval %q is too short; the minimum is %s", c.ScanInterval, MinScanInterval)
+	}
+	c.ScanEvery = d
+	return nil
 }
 
 // normaliseBasePath checks base_path and strips a trailing slash. It also warns

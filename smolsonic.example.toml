@@ -34,6 +34,18 @@ allow_registration = false
 # the list makes the next scan re-read every file.
 # song_tags = ["DANCE", "USE"]
 
+# Files and folders to leave out of the library. A pattern without a slash
+# matches names at any depth, one with a slash the path from the music folder.
+# A folder with a file named .tinysonicignore is left out too, and so are hidden
+# files and folders (.name) unless scan_hidden is true. Songs that are left out
+# are removed from the library with their stars and playlist entries.
+# scan_exclude = ["samples", "audiobooks/old", "*-demo.*"]
+# scan_hidden = false
+
+# Scan again this long after the last scan, for network drives whose changes the
+# file watcher does not see. At least "5m"; "0" (default) is off.
+# scan_interval = "6h"
+
 # ffmpeg is used only to calculate missing BPM values on the library page.
 # Default: "ffmpeg" on PATH. Without it, everything else works.
 # ffmpeg_path = "/usr/bin/ffmpeg"
