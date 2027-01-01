@@ -220,6 +220,9 @@ Configuration is checked at startup:
 | `log_level`          | Minimum level written to the log: `debug`, `info` (default), `warn` or `error`. `--log-level` overrides it. See [Logging](#logging). |
 | `max_streams`        | Audio streams (`stream`, `download`) served at once, across all accounts. Default 64; `0` disables the cap. A stream over the cap gets HTTP 503 with `Retry-After`. |
 | `max_streams_per_user` | Streams one account may hold at once. Default 8; `0` disables the cap. |
+| `transcoding.enabled` | Serve lower bitrates and other formats on request (`stream` with `maxBitRate`, `format` or `timeOffset`, #245). Default `true`. Needs ffmpeg (`ffmpeg_path`); without it the original is served. |
+| `transcoding.formats` | Output formats a client may ask for: `opus` (Ogg, preferred when only a bitrate is given) and `mp3`. Default both. Any other format gets the original. |
+| `transcoding.max_concurrent` | Transcodes running at once, 1–16. Default 2. A transcode over the cap gets HTTP 503 with `Retry-After`. Each transcode also counts against `max_streams`. |
 | `db_cache_mb`        | SQLite page cache per database connection, in MiB. Default 4; at least 1. Hot pages are also held by the memory map and the OS cache, so a small value costs little speed. Raise it for a large library on a host with spare memory. |
 | `legacy_password_auth` | Allow Subsonic clients to sign in with `u`/`p` on every request. Default `false` (since #175): Subsonic calls need an API key (or a session), and `u`/`p` gets error 42. Set `true` for clients that cannot use an API key; the startup log warns that the password then travels in every request URL. |
 | `trusted_proxies`    | Addresses (IPs or CIDR ranges) of reverse proxies whose `X-Forwarded-For` is believed. Empty by default: the connecting address is the client. See [Sign-in limits](#sign-in-limits). |
