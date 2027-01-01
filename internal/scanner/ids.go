@@ -3,7 +3,6 @@ package scanner
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"strings"
 )
 
@@ -18,8 +17,10 @@ func ArtistID(name string) string {
 	return "ar-" + idHash(strings.ToLower(name))
 }
 
-func AlbumID(artist, album string, year int64) string {
-	return "al-" + idHash(fmt.Sprintf("%s|%s|%d", strings.ToLower(artist), strings.ToLower(album), year))
+// AlbumID derives the ID of a new album from its key, see setAlbumKeys. Like a
+// song, an album keeps its ID when it becomes something else later.
+func AlbumID(key string) string {
+	return "al-" + idHash(key)
 }
 
 // SongID derives the ID of a song when it is added at path. It is not the ID of

@@ -270,8 +270,9 @@ func (s *State) radioCandidates(ctx context.Context, sess *radioSession, now tim
 	case radioStarred:
 		where = append(where, "(s.id IN (SELECT id FROM starred WHERE user_id = ?)"+
 			" OR s.album_id IN (SELECT id FROM starred WHERE user_id = ?)"+
-			" OR s.artist_id IN (SELECT id FROM starred WHERE user_id = ?))")
-		args = append(args, sess.userID, sess.userID, sess.userID)
+			" OR s.id IN (SELECT l.song_id FROM song_artists l JOIN starred st ON st.id = l.artist_id WHERE st.user_id = ?)"+
+			" OR s.album_id IN (SELECT l.album_id FROM album_artists l JOIN starred st ON st.id = l.artist_id WHERE st.user_id = ?))")
+		args = append(args, sess.userID, sess.userID, sess.userID, sess.userID)
 	case radioLessPlayed:
 		from = "songs s LEFT JOIN play_counts pc ON pc.song_id = s.id AND pc.user_id = ?"
 		args = append(args, sess.userID)
@@ -297,7 +298,7 @@ func (s *State) radioCandidates(ctx context.Context, sess *radioSession, now tim
 		args = append(args, *sess.toYear)
 	}
 	if sess.genre != "" {
-		where = append(where, "s.genre = ? COLLATE NOCASE")
+		where = append(where, "s.id IN (SELECT song_id FROM song_genres WHERE genre = ?)")
 		args = append(args, sess.genre)
 	}
 	if len(sess.seen) > 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,6 +112,10 @@ func (l *lostSongs) remove(s storedSong) {
 		k := fileStamp{s.size.Int64, s.mtimeMs.Int64}
 		l.byFile[k] = slices.DeleteFunc(l.byFile[k], same)
 	}
+}
+
+func (l *lostSongs) all() []storedSong {
+	return append(slices.Concat(slices.Collect(maps.Values(l.byHash))...), slices.Concat(slices.Collect(maps.Values(l.byFile))...)...)
 }
 
 // findMoved returns the one of lost whose audio the file at path holds: by music

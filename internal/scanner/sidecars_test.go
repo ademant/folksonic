@@ -142,7 +142,7 @@ func TestUnchangedCoverIsNotCopiedAgain(t *testing.T) {
 	}
 	scan()
 	stat := func() os.FileInfo {
-		m, _ := filepath.Glob(filepath.Join(covers, "al-*.folder.jpg"))
+		m, _ := filepath.Glob(filepath.Join(covers, "co-*.folder.jpg"))
 		if len(m) != 1 {
 			t.Fatalf("covers: %v", m)
 		}

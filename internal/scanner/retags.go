@@ -16,23 +16,22 @@ type retagLog struct {
 	artists map[string]map[string]bool
 }
 
-func (l *retagLog) add(oldAlbum, newAlbum, oldArtist, newArtist string) {
+func (l *retagLog) addAlbum(from, to string)  { l.add(&l.albums, from, to) }
+func (l *retagLog) addArtist(from, to string) { l.add(&l.artists, from, to) }
+
+func (l *retagLog) add(m *map[string]map[string]bool, from, to string) {
+	if from == "" || from == to {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	note := func(m *map[string]map[string]bool, from, to string) {
-		if from == "" || from == to {
-			return
-		}
-		if *m == nil {
-			*m = map[string]map[string]bool{}
-		}
-		if (*m)[from] == nil {
-			(*m)[from] = map[string]bool{}
-		}
-		(*m)[from][to] = true
+	if *m == nil {
+		*m = map[string]map[string]bool{}
 	}
-	note(&l.albums, oldAlbum, newAlbum)
-	note(&l.artists, oldArtist, newArtist)
+	if (*m)[from] == nil {
+		(*m)[from] = map[string]bool{}
+	}
+	(*m)[from][to] = true
 }
 
 // take empties the log.
@@ -56,8 +55,9 @@ func (l *retagLog) settle(pool *sql.DB) error {
 	defer tx.Rollback()
 	const (
 		emptyAlbums  = "SELECT id FROM albums a WHERE NOT EXISTS (SELECT 1 FROM songs WHERE album_id = a.id)"
-		emptyArtists = "SELECT id FROM artists a WHERE NOT EXISTS (SELECT 1 FROM songs WHERE artist_id = a.id)" +
-			" AND NOT EXISTS (SELECT 1 FROM albums WHERE artist_id = a.id)"
+		emptyArtists = "SELECT id FROM artists a WHERE NOT EXISTS (SELECT 1 FROM song_artists WHERE artist_id = a.id)" +
+			" AND NOT EXISTS (SELECT 1 FROM album_artists WHERE artist_id = a.id)" +
+			" AND NOT EXISTS (SELECT 1 FROM songs WHERE artist_id = a.id) AND NOT EXISTS (SELECT 1 FROM albums WHERE artist_id = a.id)"
 	)
 	removed := 0
 	for _, kind := range []struct {

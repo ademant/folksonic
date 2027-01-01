@@ -36,6 +36,12 @@ type watcher struct {
 	removed *removalQueue
 	// settled runs once no file was read for the grace period, see settle.
 	settled *debouncer
+	// moving is held for writing while the songs of a renamed folder get their
+	// new paths and while missing songs are removed, so that no song is removed
+	// on its way. It is held for reading while a file is stored: an album
+	// regrouped with half of its songs moved would be split and could lose its
+	// ID (#271).
+	moving sync.RWMutex
 }
 
 func newWatcher(pool *sql.DB, roots []string, coversDir string, songTags []string, progress *Progress, debounce, grace time.Duration) *watcher {
@@ -195,6 +201,9 @@ func (w *watcher) handleEvent(ev fsnotify.Event) {
 // handleRemoved removes the songs at and below paths whose files are still
 // gone after the grace period. A file that is back is read as an update.
 func (w *watcher) handleRemoved(paths []string) {
+	// Songs whose folder is being moved have their new paths after this.
+	w.moving.Lock()
+	defer w.moving.Unlock()
 	gone := map[string][]string{} // by music folder
 	seen := map[string]bool{}
 	for _, path := range paths {
@@ -254,6 +263,49 @@ func (w *watcher) handleRemoved(paths []string) {
 	}
 }
 
+// follow gives the song whose file was moved to path, and the others of its
+// folder, their new paths.
+func (w *watcher) follow(path string) {
+	w.moving.Lock()
+	defer w.moving.Unlock()
+	var known int
+	if err := w.pool.QueryRow("SELECT COUNT(*) FROM songs WHERE path = ?", path).Scan(&known); err != nil {
+		logging.Errorf("watch: looking up %s: %v", path, err)
+		return
+	}
+	if known > 0 || !Contained(w.roots, path) {
+		return
+	}
+	root := innermostRoot(w.roots, path)
+	s, ok := w.findMoved(path, w.lost(), func(s storedSong) bool {
+		// A music folder that is gone or empty may be unmounted; its songs
+		// stay there (#270).
+		from := innermostRoot(w.roots, s.path)
+		return from == root || !emptyDir(from)
+	})
+	if ok && w.relocate(s, path) {
+		w.relocateFolder(filepath.Dir(s.path), filepath.Dir(path))
+	}
+}
+
+// relocateFolder moves the other songs of a renamed folder along, before the
+// first one is read: the album of a song can depend on its folder (#271).
+func (w *watcher) relocateFolder(from, to string) {
+	if from == to {
+		return
+	}
+	lost := w.lost()
+	for _, s := range lost.all() {
+		p := filepath.Join(to, filepath.Base(s.path))
+		if filepath.Dir(s.path) != from {
+			continue
+		}
+		if m, ok := w.findMoved(p, lost, func(o storedSong) bool { return o.id == s.id }); ok {
+			w.relocate(m, p)
+		}
+	}
+}
+
 // emptyDir reports whether dir has no entries or cannot be read.
 func emptyDir(dir string) bool {
 	f, err := os.Open(dir)
@@ -288,26 +340,12 @@ func (w *watcher) read(path string) {
 	}
 	watchScans <- struct{}{}
 	defer func() { <-watchScans }()
-	var known int
-	if err := w.pool.QueryRow("SELECT COUNT(*) FROM songs WHERE path = ?", path).Scan(&known); err != nil {
-		logging.Errorf("watch: looking up %s: %v", path, err)
-		return
-	}
-	if known == 0 && Contained(w.roots, path) {
-		root := innermostRoot(w.roots, path)
-		s, ok := w.findMoved(path, w.lost(), func(s storedSong) bool {
-			// A music folder that is gone or empty may be unmounted; its songs
-			// stay there (#270).
-			from := innermostRoot(w.roots, s.path)
-			return from == root || !emptyDir(from)
-		})
-		if ok {
-			w.relocate(s, path)
-		}
-	}
+	w.follow(path)
 	// process contains parser panics (#219); a file it could not read is
 	// recorded and not retried until it changes.
+	w.moving.RLock()
 	res, id, err := w.process(path)
+	w.moving.RUnlock()
 	if err != nil {
 		logging.Warnf("watch process %s: %v", path, err)
 		return
@@ -317,10 +355,11 @@ func (w *watcher) read(path string) {
 		logging.Infof("watch: added %s", path)
 	case resultUpdated:
 		logging.Infof("watch: updated %s", path)
-		w.settled.schedule("", w.settle)
 	default:
 		return
 	}
+	// A new song can join two albums as well.
+	w.settled.schedule("", w.settle)
 	w.progress.songChanged(id)
 	w.progress.changed()
 }
@@ -369,78 +408,81 @@ func DeletePath(pool *sql.DB, path string) (string, error) {
 	}
 	defer tx.Rollback()
 
-	var songID, albumID, artistID string
+	var songID, albumID string
+	var group sql.NullString
 	err = tx.QueryRow(
-		"SELECT id, album_id, artist_id FROM songs WHERE path = ?", path,
-	).Scan(&songID, &albumID, &artistID)
+		"SELECT id, album_id, album_group FROM songs WHERE path = ?", path,
+	).Scan(&songID, &albumID, &group)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	return songID, deleteSongTx(tx, path, songID, albumID, artistID)
-}
-
-func deleteSongTx(tx *sql.Tx, path, songID, albumID, artistID string) error {
-
-	if _, err := tx.Exec("DELETE FROM songs WHERE id = ?", songID); err != nil {
-		return err
+	artists, err := queryIDs(tx, `SELECT artist_id FROM song_artists WHERE song_id = ?1 UNION SELECT artist_id FROM songs WHERE id = ?1
+		UNION SELECT artist_id FROM album_artists WHERE album_id = ?2 UNION SELECT artist_id FROM albums WHERE id = ?2`, songID, albumID)
+	if err != nil {
+		return "", err
 	}
-	if _, err := tx.Exec("DELETE FROM playlist_songs WHERE song_id = ?", songID); err != nil {
-		return err
+	for _, q := range []string{
+		"DELETE FROM songs WHERE id = ?",
+		"DELETE FROM playlist_songs WHERE song_id = ?",
+		"DELETE FROM starred WHERE id = ?",
+	} {
+		if _, err := tx.Exec(q, songID); err != nil {
+			return "", err
+		}
 	}
-	if _, err := tx.Exec("DELETE FROM starred WHERE id = ?", songID); err != nil {
-		return err
+	// What is left may be another album: of a compilation, one artist's songs.
+	albums := []string{albumID}
+	if group.Valid {
+		moves, err := regroup(tx, group.String, "", albumID)
+		if err != nil {
+			return "", err
+		}
+		for _, m := range moves {
+			albums = append(albums, m.from)
+		}
 	}
-
-	if err := pruneAlbum(tx, albumID); err != nil {
-		return err
+	for _, id := range albums {
+		if err := pruneAlbum(tx, id); err != nil {
+			return "", err
+		}
 	}
-	if err := pruneArtist(tx, artistID); err != nil {
-		return err
+	for _, id := range artists {
+		if err := pruneArtist(tx, id); err != nil {
+			return "", err
+		}
 	}
 	if err := markModified(tx); err != nil {
-		return err
+		return "", err
 	}
-
 	if err := tx.Commit(); err != nil {
-		return err
+		return "", err
 	}
-	logging.Infof("watch: removed %s from library", path)
-	return nil
+	logging.Infof("removed %s from the library", path)
+	return songID, nil
 }
 
 func pruneAlbum(tx *sql.Tx, albumID string) error {
-	var n int64
-	if err := tx.QueryRow("SELECT COUNT(*) FROM songs WHERE album_id = ?", albumID).Scan(&n); err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil
-	}
-	if _, err := tx.Exec("DELETE FROM albums WHERE id = ?", albumID); err != nil {
-		return err
-	}
-	_, err := tx.Exec("DELETE FROM starred WHERE id = ?", albumID)
-	return err
+	return prune(tx, "albums", "NOT EXISTS (SELECT 1 FROM songs WHERE album_id = ?1)", albumID)
 }
 
 func pruneArtist(tx *sql.Tx, artistID string) error {
-	var songs, albums int64
-	if err := tx.QueryRow("SELECT COUNT(*) FROM songs WHERE artist_id = ?", artistID).Scan(&songs); err != nil {
+	return prune(tx, "artists", `NOT EXISTS (SELECT 1 FROM songs WHERE artist_id = ?1) AND NOT EXISTS (SELECT 1 FROM albums WHERE artist_id = ?1)
+		AND NOT EXISTS (SELECT 1 FROM song_artists WHERE artist_id = ?1) AND NOT EXISTS (SELECT 1 FROM album_artists WHERE artist_id = ?1)`, artistID)
+}
+
+// prune deletes the row id of table and its stars when unused holds.
+func prune(tx *sql.Tx, table, unused, id string) error {
+	res, err := tx.Exec("DELETE FROM "+table+" WHERE id = ?1 AND "+unused, id)
+	if err != nil {
 		return err
 	}
-	if err := tx.QueryRow("SELECT COUNT(*) FROM albums WHERE artist_id = ?", artistID).Scan(&albums); err != nil {
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	if songs > 0 || albums > 0 {
-		return nil
-	}
-	if _, err := tx.Exec("DELETE FROM artists WHERE id = ?", artistID); err != nil {
-		return err
-	}
-	_, err := tx.Exec("DELETE FROM starred WHERE id = ?", artistID)
+	_, err = tx.Exec("DELETE FROM starred WHERE id = ?", id)
 	return err
 }
 

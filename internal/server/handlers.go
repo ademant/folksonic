@@ -174,6 +174,9 @@ func (st *State) songToChild(s models.Song, plays playStats) J {
 		"type":          "music",
 		"created":       nsToAny(s.Created),
 	}
+	addPeople(out, s.Artists, "artists", "displayArtist", s.Artist)
+	addPeople(out, s.AlbumArtists, "albumArtists", "displayAlbumArtist", "")
+	out["genres"] = genreNames(s.Genres)
 	if rg := replayGain(s); rg != nil {
 		out["replayGain"] = rg
 	}
@@ -245,7 +248,7 @@ func albumToChild(a models.Album) J {
 	if a.Year > 0 {
 		year = a.Year
 	}
-	return J{
+	out := J{
 		"id":            a.ID,
 		"musicBrainzId": mbidValue(a.MBID),
 		"mediaType":     "album",
@@ -259,6 +262,43 @@ func albumToChild(a models.Album) J {
 		"coverArt":      a.ID,
 		"created":       nsToAny(a.Created),
 	}
+	addPeople(out, a.Artists, "artists", "displayArtist", a.Artist)
+	out["genres"] = genreNames(a.Genres)
+	return out
+}
+
+// addPeople adds all artists of a song or album, and the line to show for them.
+// That is the name as tagged ("A feat. B") unless it is only the first of several
+// (#265).
+func addPeople(out J, list sql.NullString, key, displayKey, tagged string) {
+	people := []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}{}
+	if list.Valid {
+		_ = json.Unmarshal([]byte(list.String), &people) // written by json_group_array
+	}
+	refs, names := make([]J, 0, len(people)), make([]string, 0, len(people))
+	for _, p := range people {
+		refs = append(refs, J{"id": p.ID, "name": p.Name})
+		names = append(names, p.Name)
+	}
+	if tagged == "" || len(names) > 1 && strings.EqualFold(tagged, names[0]) {
+		tagged = strings.Join(names, ", ")
+	}
+	out[key], out[displayKey] = refs, tagged
+}
+
+func genreNames(list sql.NullString) []J {
+	var names []string
+	if list.Valid {
+		_ = json.Unmarshal([]byte(list.String), &names)
+	}
+	out := make([]J, 0, len(names))
+	for _, n := range names {
+		out = append(out, J{"name": n})
+	}
+	return out
 }
 
 func artistToJSON(a models.Artist, albumCount int64) J {
@@ -521,7 +561,7 @@ func (s *State) GetArtists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	artists, err := repoAllArtists(ctx, s.Pool)
+	artists, err := repoAlbumArtists(ctx, s.Pool)
 	if err != nil {
 		logging.Errorf("getArtists: %v", err)
 		writeError(w, 0, "database error")
@@ -682,7 +722,7 @@ func (s *State) GetIndexes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	artists, err := repoAllArtists(ctx, s.Pool)
+	artists, err := repoAlbumArtists(ctx, s.Pool)
 	if err != nil {
 		s.dbFailed(w, "GetIndexes", err)
 		return
@@ -721,7 +761,7 @@ func (s *State) GetMusicDirectory(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	if id == "1" {
-		artists, err := repoAllArtists(ctx, s.Pool)
+		artists, err := repoAlbumArtists(ctx, s.Pool)
 		if err != nil {
 			s.dbFailed(w, "GetMusicDirectory", err)
 			return
@@ -869,7 +909,7 @@ func (s *State) GetSongsByGenre(w http.ResponseWriter, r *http.Request) {
 	}
 	count := clamp(countParam(r, "count", 10), 0, 500) // count=0 stays 0 (#190)
 	offset := max0(intParam(r, "offset", 0))
-	if total, err := repoCount(r.Context(), s.Pool, "SELECT COUNT(*) FROM songs WHERE genre = ? COLLATE NOCASE", genre); err == nil {
+	if total, err := repoCount(r.Context(), s.Pool, "SELECT COUNT(*) FROM song_genres WHERE genre = ?", genre); err == nil {
 		setTotal(w, total)
 	}
 	if headDone(w, r) {

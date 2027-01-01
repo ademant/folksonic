@@ -1,7 +1,6 @@
 package scanner
 
 import (
-	"bufio"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -9,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -118,14 +118,10 @@ func (ix *indexer) folder(dir string) folderFiles {
 	return f
 }
 
-// folderCoverName is the stored name of an album's folder cover. Embedded covers
-// have another one, so that the two do not replace each other.
-func folderCoverName(albumKey, ext string) string { return albumKey + ".folder." + ext }
-
 // findDirCover copies a cover image from the song's folder. It is opened
 // through the music folder's os.Root, so a cover.jpg linking outside it is
 // ignored (#177). failed reports that there is one which could not be stored.
-func findDirCover(roots []string, audioPath, coversDir, albumKey string) (name string, failed bool) {
+func findDirCover(roots []string, audioPath, coversDir string) (name string, failed bool) {
 	dir := filepath.Dir(audioPath)
 	for _, cand := range readFolder(dir).covers {
 		p := filepath.Join(dir, cand)
@@ -133,7 +129,7 @@ func findDirCover(roots []string, audioPath, coversDir, albumKey string) (name s
 		if err != nil || !st.Mode().IsRegular() || st.Size() > maxCoverBytes {
 			continue
 		}
-		filename, err := copyCover(roots, p, st, coversDir, albumKey)
+		filename, err := copyCover(roots, p, coversDir)
 		if err == nil {
 			return filename, false
 		}
@@ -145,11 +141,9 @@ func findDirCover(roots []string, audioPath, coversDir, albumKey string) (name s
 	return "", failed
 }
 
-// copyCover copies a folder cover into coversDir, named for its real image
-// format, through OpenContained (#177) and writeCover (#198). The copy gets the
-// modification time of the original, which tells the other songs of the folder
-// that it is there already.
-func copyCover(roots []string, src string, st os.FileInfo, coversDir, albumKey string) (string, error) {
+// copyCover stores a folder cover. It is opened through OpenContained (#177). Its
+// name tells it from an embedded one, which the album prefers.
+func copyCover(roots []string, src, coversDir string) (string, error) {
 	in, err := OpenContained(roots, src)
 	if err != nil {
 		return "", err
@@ -158,24 +152,72 @@ func copyCover(roots []string, src string, st os.FileInfo, coversDir, albumKey s
 	if st, err := in.Stat(); err != nil || !st.Mode().IsRegular() {
 		return "", errNotImage
 	}
-	br := bufio.NewReader(in)
-	head, _ := br.Peek(12)
-	ext, ok := imageExt(head)
-	if !ok {
-		return "", errNotImage
-	}
-	filename := folderCoverName(albumKey, ext)
-	dst := filepath.Join(coversDir, filename)
-	if old, err := os.Stat(dst); err == nil && old.Size() == st.Size() && old.ModTime().Equal(st.ModTime()) {
-		return filename, nil
-	}
-	if err := writeCover(dst, br); err != nil {
+	data, err := io.ReadAll(io.LimitReader(in, maxCoverBytes+1))
+	if err != nil {
 		return "", err
 	}
-	if err := os.Chtimes(dst, st.ModTime(), st.ModTime()); err != nil {
-		logging.Debugf("cover %s: %v", dst, err)
+	return storeCover(coversDir, data, ".folder.")
+}
+
+// coverPrefix starts the names of stored covers. Until #271 they were named for
+// their album, al-….
+const coverPrefix = "co-"
+
+var storedCover = regexp.MustCompile(`^(?:al|co)-[0-9a-f]{32}\.`)
+
+// removeUnusedCovers removes the covers in coversDir that no song or album shows
+// any more, and their resized copies. Files with other names are left alone.
+func removeUnusedCovers(pool *sql.DB, coversDir string, progress *Progress) error {
+	progress.covers.Lock()
+	defer progress.covers.Unlock()
+	rows, err := pool.Query("SELECT cover_art FROM songs WHERE cover_art IS NOT NULL UNION SELECT cover_art FROM albums WHERE cover_art IS NOT NULL")
+	if err != nil {
+		return err
 	}
-	return filename, nil
+	defer rows.Close()
+	used := map[string]bool{} // without the extension, as resized copies have another
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		used[strings.TrimSuffix(name, filepath.Ext(name))] = true
+		used[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	n := 0
+	for _, dir := range []string{coversDir, filepath.Join(coversDir, "sized")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !storedCover.MatchString(name) || !e.Type().IsRegular() || used[name] {
+				continue
+			}
+			if dir != coversDir {
+				// <cover>.<step>.<size>.<mtime>.<ext>
+				base := name
+				for range 4 {
+					base = strings.TrimSuffix(base, filepath.Ext(base))
+				}
+				if used[base] {
+					continue
+				}
+			}
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				return err
+			}
+			n++
+		}
+	}
+	if n > 0 {
+		logging.Infof("removed %d covers that are no longer used", n)
+	}
+	return nil
 }
 
 // fileLyrics reads the .lrc file of the song at path, with the limits of covers

@@ -15,9 +15,12 @@ import (
 
 // ── Artists ──────────────────────────────────────────────────────────────────
 
-func repoAllArtists(ctx context.Context, db *sql.DB) ([]models.Artist, error) {
+// repoAlbumArtists returns the artists that albums are by. Those who appear only
+// on albums of others are not listed (#263).
+func repoAlbumArtists(ctx context.Context, db *sql.DB) ([]models.Artist, error) {
 	rows, err := db.QueryContext(ctx,
-		"SELECT id, name, mbid FROM artists ORDER BY name COLLATE NOCASE, id")
+		"SELECT id, name, mbid FROM artists a WHERE EXISTS (SELECT 1 FROM album_artists WHERE artist_id = a.id) "+
+			"ORDER BY name COLLATE NOCASE, id")
 	if err != nil {
 		return nil, err
 	}
@@ -45,6 +48,14 @@ func repoFindArtist(ctx context.Context, db *sql.DB, id string) (*models.Artist,
 	return &a, nil
 }
 
+// artistAlbums selects the album ids of an artist, whose id is the SQL expression
+// id: the albums by them, or for one without any the albums they appear on (#263).
+func artistAlbums(id string) string {
+	return "SELECT album_id FROM album_artists WHERE artist_id = " + id +
+		" UNION SELECT s.album_id FROM song_artists sa JOIN songs s ON s.id = sa.song_id WHERE sa.artist_id = " + id +
+		" AND NOT EXISTS (SELECT 1 FROM album_artists WHERE artist_id = " + id + ")"
+}
+
 // repoAlbumCountsByArtist counts the albums of the given artists only, so a
 // page of the artist index does not count the whole library (#200).
 func repoAlbumCountsByArtist(ctx context.Context, db *sql.DB, ids []string) (map[string]int64, error) {
@@ -57,7 +68,7 @@ func repoAlbumCountsByArtist(ctx context.Context, db *sql.DB, ids []string) (map
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx,
-		"SELECT artist_id, COUNT(*) FROM albums WHERE artist_id IN (SELECT value FROM json_each(?)) GROUP BY artist_id",
+		"SELECT j.value, (SELECT COUNT(*) FROM ("+artistAlbums("j.value")+")) FROM json_each(?) j",
 		string(b))
 	if err != nil {
 		return nil, err
@@ -76,26 +87,34 @@ func repoAlbumCountsByArtist(ctx context.Context, db *sql.DB, ids []string) (map
 
 // ── Albums ───────────────────────────────────────────────────────────────────
 
+// albumArtistsJSON selects the artists of an album in order; the album's id and a
+// closing parenthesis follow.
+const albumArtistsJSON = "(SELECT json_group_array(json_object('id', ar.id, 'name', ar.name) ORDER BY l.position) " +
+	"FROM album_artists l JOIN artists ar ON ar.id = l.artist_id WHERE l.album_id = "
+
 // albumCols selects an album (aliased a) with the figures derived from its
 // songs, so every endpoint reports the same song count, duration and created
 // date. Duration is summed in milliseconds and divided once by the caller.
 // The covering index idx_songs_album_stats answers all three subqueries from
 // the index (#200).
 const albumCols = "a.id, a.title, a.artist, a.artist_id, a.year, a.cover_art, a.mbid, " +
+	albumArtistsJSON + "a.id), " +
+	"(SELECT json_group_array(genre) FROM (SELECT g.genre FROM songs s JOIN song_genres g ON g.song_id = s.id " +
+	"WHERE s.album_id = a.id GROUP BY g.genre ORDER BY COUNT(*) DESC, g.genre)), " +
 	"(SELECT COUNT(*) FROM songs WHERE album_id = a.id), " +
 	"(SELECT COALESCE(SUM(duration_ms), 0) FROM songs WHERE album_id = a.id), " +
 	"(SELECT MIN(created_at) FROM songs WHERE album_id = a.id) AS a_created"
 
 func scanAlbum(s rowScanner) (models.Album, error) {
 	var a models.Album
-	err := s.Scan(&a.ID, &a.Title, &a.Artist, &a.ArtistID, &a.Year, &a.CoverArt, &a.MBID,
+	err := s.Scan(&a.ID, &a.Title, &a.Artist, &a.ArtistID, &a.Year, &a.CoverArt, &a.MBID, &a.Artists, &a.Genres,
 		&a.SongCount, &a.DurationMs, &a.Created)
 	return a, err
 }
 
 func repoAlbumsByArtist(ctx context.Context, db *sql.DB, artistID string) ([]models.Album, error) {
 	rows, err := db.QueryContext(ctx,
-		"SELECT "+albumCols+" FROM albums a WHERE a.artist_id = ? ORDER BY a.year, a.title COLLATE NOCASE, a.id",
+		"SELECT "+albumCols+" FROM albums a WHERE a.id IN ("+artistAlbums("?1")+") ORDER BY a.year, a.title COLLATE NOCASE, a.id",
 		artistID)
 	if err != nil {
 		return nil, err
@@ -130,6 +149,10 @@ func repoFindAlbum(ctx context.Context, db *sql.DB, id string) (*models.Album, e
 const songCols = "s.id, s.path, s.title, s.artist, s.artist_id, s.album, s.album_id, s.genre, s.track_number, " +
 	"s.disc_number, s.year, s.duration_ms, s.bitrate, s.filesize, s.suffix, s.content_type, s.cover_art, s.mbid, s.tags, s.created_at, " +
 	"s.rg_track_gain, s.rg_album_gain, s.rg_track_peak, s.rg_album_peak, s.rg_base_gain, s.meter, s.bpm, s.bpm_confidence, " +
+	"(SELECT json_group_array(json_object('id', ar.id, 'name', ar.name) ORDER BY l.position) " +
+	"FROM song_artists l JOIN artists ar ON ar.id = l.artist_id WHERE l.song_id = s.id), " +
+	albumArtistsJSON + "s.album_id), " +
+	"(SELECT json_group_array(genre ORDER BY position) FROM song_genres WHERE song_id = s.id), " +
 	// The rhythm analysis for tinysonicTempo, found through the song_values
 	// primary key inside the same query.
 	"(SELECT sv.value FROM song_values sv WHERE sv.song_id = s.id AND sv.name = 'rhythm')"
@@ -145,7 +168,7 @@ func scanSong(s rowScanner) (models.Song, error) {
 		&v.Genre, &v.TrackNumber, &v.DiscNumber, &v.Year,
 		&v.DurationMs, &v.Bitrate, &v.Filesize, &v.Suffix, &v.ContentType, &v.CoverArt, &v.MBID, &v.Tags, &v.Created,
 		&v.TrackGain, &v.AlbumGain, &v.TrackPeak, &v.AlbumPeak, &v.BaseGain, &v.Meter, &v.BPM,
-		&v.BPMConfidence, &v.Rhythm,
+		&v.BPMConfidence, &v.Artists, &v.AlbumArtists, &v.Genres, &v.Rhythm,
 	)
 	return v, err
 }
@@ -196,7 +219,7 @@ func repoRandomSongs(ctx context.Context, db *sql.DB, size int64, fromYear, toYe
 		args = append(args, *toYear)
 	}
 	if genre != "" {
-		inner += " AND genre = ? COLLATE NOCASE"
+		inner += " AND id IN (SELECT song_id FROM song_genres WHERE genre = ?)"
 		args = append(args, genre)
 	}
 	inner += " ORDER BY RANDOM() LIMIT ?"
@@ -212,10 +235,9 @@ func repoRandomSongs(ctx context.Context, db *sql.DB, size int64, fromYear, toYe
 
 func repoDistinctGenres(ctx context.Context, db *sql.DB) ([]genreRow, error) {
 	rows, err := db.QueryContext(ctx,
-		"SELECT genre, COUNT(*) AS song_count, "+
-			"(SELECT COUNT(DISTINCT s2.album_id) FROM songs s2 WHERE s2.genre = songs.genre) AS album_count "+
-			"FROM songs WHERE genre IS NOT NULL AND genre <> '' "+
-			"GROUP BY genre ORDER BY genre COLLATE NOCASE")
+		// Names that differ only in case are one genre, as in getSongsByGenre.
+		"SELECT MIN(g.genre), COUNT(*), COUNT(DISTINCT s.album_id) FROM song_genres g JOIN songs s ON s.id = g.song_id "+
+			"GROUP BY g.genre ORDER BY g.genre")
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +261,7 @@ type genreRow struct {
 
 func repoSongsByGenre(ctx context.Context, db *sql.DB, genre string, count, offset int64) ([]models.Song, error) {
 	return queryManySongs(ctx, db,
-		"SELECT "+songCols+" FROM songs s WHERE s.genre = ? COLLATE NOCASE "+
+		"SELECT "+songCols+" FROM songs s WHERE s.id IN (SELECT song_id FROM song_genres WHERE genre = ?) "+
 			"ORDER BY s.artist COLLATE NOCASE, s.album COLLATE NOCASE, s.track_number, s.id "+
 			"LIMIT ? OFFSET ?", genre, count, offset)
 }
@@ -646,7 +668,7 @@ func repoCountRandomSongs(ctx context.Context, db *sql.DB, fromYear, toYear *int
 		args = append(args, *toYear)
 	}
 	if genre != "" {
-		q += " AND genre = ? COLLATE NOCASE"
+		q += " AND id IN (SELECT song_id FROM song_genres WHERE genre = ?)"
 		args = append(args, genre)
 	}
 	return repoCount(ctx, db, q, args...)

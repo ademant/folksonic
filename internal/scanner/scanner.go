@@ -2,7 +2,10 @@ package scanner
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,7 +41,8 @@ type Progress struct {
 	// what it cached about it (#197).
 	songChange atomic.Pointer[func(id string)]
 	removals   removalGuard
-	rules      Rules // what is left out of the library
+	covers     sync.RWMutex // held for writing while unused covers are removed
+	rules      Rules        // what is left out of the library
 	// lastEnd is when the last scan ended, in Unix milliseconds.
 	lastEnd atomic.Int64
 	// hashing is set while HashPending runs, hashAgain when it was called
@@ -211,6 +215,9 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	progress.setBlocked(blocked)
 	stats.Blocked = blocked
 	stats.Pruned = removeSongs(pool, gone, progress)
+	if err := removeUnusedCovers(pool, coversDir, progress); err != nil {
+		logging.Errorf("scan: removing unused covers: %v", err)
+	}
 	if n := countOutside(pool, roots); n > 0 {
 		logging.Warnf("scan: %d songs are in no configured music folder; they keep their data, and get their files back when the folder is added to music_dirs or the files are found in another one", n)
 	}
@@ -322,7 +329,6 @@ func hasAudioExt(path string) bool {
 type extracted struct {
 	Title         string
 	Artist        string
-	AlbumArtist   string
 	Album         string
 	Genre         sql.NullString
 	Year          int64
@@ -337,7 +343,12 @@ type extracted struct {
 	Tags          sql.NullString
 	TrackMBID     sql.NullString
 	AlbumMBID     sql.NullString
-	ArtistMBID    sql.NullString
+	Artists       []string // all of them, Artist is the name to show
+	ArtistMBIDs   []string
+	AlbumArtists  []string // nil without a tag
+	AlbumArtMBIDs []string
+	Genres        []string // Genre is the first
+	Compilation   bool
 	Lyrics        sql.NullString
 	Audio         audioTags
 }
@@ -431,6 +442,9 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		}
 	}
 
+	// Until the song is stored, nothing refers to its cover.
+	ix.progress.covers.RLock()
+	defer ix.progress.covers.RUnlock()
 	ex, err := safeExtract(ix.roots, path, filesize, ix.coversDir, ix.songTags, suffix)
 	if errors.Is(err, errParserPanic) {
 		recordFailure(pool, path, filesize, mtimeMs, ctime, err)
@@ -460,57 +474,52 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		audioChanged = oldHash.String != hash.String
 	}
 
-	displayArtist := ex.AlbumArtist
-	if displayArtist == "" {
-		displayArtist = ex.Artist
-	}
-	artistID := ArtistID(displayArtist)
-	albumID := AlbumID(displayArtist, ex.Album, ex.Year)
-
 	tx, err := pool.Begin()
 	if err != nil {
 		return 0, "", err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(
-		`INSERT INTO artists (id, name, name_lower, mbid) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(name_lower) DO UPDATE SET
-		   name = excluded.name,
-		   mbid = COALESCE(excluded.mbid, artists.mbid)`,
-		artistID, displayArtist, strings.ToLower(displayArtist), ex.ArtistMBID,
-	); err != nil {
+	// The song is stored before its album is known, see regroup.
+	if _, err := tx.Exec("PRAGMA defer_foreign_keys = ON"); err != nil {
 		return 0, "", err
 	}
-
-	if _, err := tx.Exec(
-		`INSERT INTO albums (id, title, artist, artist_id, year, cover_art, mbid)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET
-		   title = excluded.title,
-		   artist = excluded.artist,
-		   artist_id = excluded.artist_id,
-		   year = excluded.year,
-		   cover_art = COALESCE(excluded.cover_art, albums.cover_art),
-		   mbid = COALESCE(excluded.mbid, albums.mbid)`,
-		albumID, ex.Album, displayArtist, artistID, ex.Year, ex.CoverFilename, ex.AlbumMBID,
-	); err != nil {
+	artistIDs, err := storeArtists(tx, ex.Artists, ex.ArtistMBIDs)
+	if err != nil {
 		return 0, "", err
+	}
+	albumArtistIDs, err := storeArtists(tx, ex.AlbumArtists, ex.AlbumArtMBIDs)
+	if err != nil {
+		return 0, "", err
+	}
+	// Whose album the tags say it is.
+	ownerID, ownerName := artistIDs[0], ex.Artists[0]
+	if len(albumArtistIDs) > 0 {
+		ownerID, ownerName = albumArtistIDs[0], ex.AlbumArtists[0]
 	}
 
 	var songID, oldAlbumID, oldArtistID string
-	var oldCover sql.NullString
-	err = tx.QueryRow("SELECT id, album_id, artist_id, cover_art FROM songs WHERE path = ?", path).
-		Scan(&songID, &oldAlbumID, &oldArtistID, &oldCover)
-	if ex.CoverFailed && oldAlbumID == albumID {
+	var oldCover, oldPeople, oldGroup sql.NullString
+	err = tx.QueryRow("SELECT id, album_id, artist_id, cover_art, album_artists, album_group FROM songs WHERE path = ?", path).
+		Scan(&songID, &oldAlbumID, &oldArtistID, &oldCover, &oldPeople, &oldGroup)
+	if ex.CoverFailed {
 		ex.CoverFilename = oldCover
 	}
 	existed := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
-		songID, err = freeSongID(tx, path)
+		songID, err = freeID(tx, "songs", SongID, path)
 	}
 	if err != nil {
 		return 0, "", err
+	}
+	group := albumGroup(ex.Album, ownerName)
+	var people sql.NullString
+	if len(ex.AlbumArtists) > 0 {
+		b, err := json.Marshal(ex.AlbumArtists)
+		if err != nil {
+			return 0, "", err
+		}
+		people = sql.NullString{String: string(b), Valid: true}
 	}
 
 	yearOpt := sql.NullInt64{}
@@ -530,8 +539,9 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		   (id, path, title, artist, artist_id, album, album_id, genre, track_number,
 		    disc_number, year, duration_ms, bitrate, filesize, suffix, content_type, cover_art, mtime, mbid, tags, created_at,
 		    rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rg_base_gain, meter,
-		    bpm, bpm_source, bpm_at, file_size, file_mtime_ms, music_hash, file_ctime_ns, sidecars)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		    bpm, bpm_source, bpm_at, file_size, file_mtime_ms, music_hash, file_ctime_ns, sidecars,
+		    album_artists, compilation, album_mbid, album_group)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   path = excluded.path,
 		   title = excluded.title,
@@ -564,44 +574,60 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		   music_hash = excluded.music_hash,
 		   file_ctime_ns = excluded.file_ctime_ns,
 		   sidecars = excluded.sidecars,
+		   album_artists = excluded.album_artists,
+		   compilation = excluded.compilation,
+		   album_mbid = excluded.album_mbid,
+		   album_group = excluded.album_group,
 		   -- A BPM from an assigned analysis tool (bpm_source is the tool's
-		   -- name) is kept while the audio is unchanged (?36 is 1 when it
+		   -- name) is kept while the audio is unchanged (?40 is 1 when it
 		   -- changed); the tool runs again otherwise. Apart from that a BPM tag
 		   -- always wins. A calculated BPM survives a re-read while the audio or
 		   -- at least its length is unchanged (tag edits, forced re-reads, also
 		   -- one that corrects the length, #274), and is cleared when the
 		   -- recording changed.
-		   bpm = CASE WHEN ?36 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
+		   bpm = CASE WHEN ?40 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
 		              WHEN excluded.bpm IS NOT NULL THEN excluded.bpm
-		              WHEN songs.bpm_source = 'calc' AND (?36 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
-		   bpm_source = CASE WHEN ?36 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
+		              WHEN songs.bpm_source = 'calc' AND (?40 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
+		   bpm_source = CASE WHEN ?40 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
 		              WHEN excluded.bpm IS NOT NULL THEN 'tag'
-		              WHEN songs.bpm_source = 'calc' AND (?36 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
-		   bpm_confidence = CASE WHEN ?36 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
+		              WHEN songs.bpm_source = 'calc' AND (?40 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
+		   bpm_confidence = CASE WHEN ?40 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
 		              WHEN excluded.bpm IS NULL AND songs.bpm_source = 'calc'
-		              AND (?36 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
-		   bpm_at = CASE WHEN ?36 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
+		              AND (?40 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
+		   bpm_at = CASE WHEN ?40 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
 		              WHEN excluded.bpm IS NOT NULL THEN
 		                   CASE WHEN songs.bpm_source = 'tag' AND songs.bpm = excluded.bpm THEN songs.bpm_at ELSE excluded.bpm_at END
-		              WHEN songs.bpm_source = 'calc' AND (?36 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
-		songID, path, ex.Title, ex.Artist, artistID, ex.Album, albumID,
+		              WHEN songs.bpm_source = 'calc' AND (?40 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
+		songID, path, ex.Title, ex.Artist, artistIDs[0], ex.Album, oldAlbumID,
 		ex.Genre, ex.Track, ex.Disc, yearOpt, ex.DurationMs, ex.Bitrate,
 		filesize, ex.Suffix, ex.ContentType, ex.CoverFilename, mtime, ex.TrackMBID, ex.Tags,
 		now,
 		au.TrackGain, au.AlbumGain, au.TrackPeak, au.AlbumPeak, au.BaseGain, au.Meter,
-		au.BPM, bpmSource, bpmAt, filesize, mtimeMs, hash, ctime, sidecars, boolInt(audioChanged),
+		au.BPM, bpmSource, bpmAt, filesize, mtimeMs, hash, ctime, sidecars,
+		people, ex.Compilation, ex.AlbumMBID, group, boolInt(audioChanged),
 	); err != nil {
 		return 0, "", err
 	}
 	if err := storeTagValues(tx, songID, au, existed && audioChanged); err != nil {
 		return 0, "", err
 	}
-	// The album shows an embedded cover of its songs, else a folder cover.
-	if _, err := tx.Exec(`UPDATE albums SET cover_art = c.name FROM (SELECT (SELECT cover_art FROM songs
-		WHERE album_id = ?1 AND cover_art IS NOT NULL
-		ORDER BY cover_art LIKE '%.folder.%', disc_number, track_number, id LIMIT 1) AS name) c
-		WHERE id = ?1 AND cover_art IS NOT c.name`, albumID); err != nil {
+	if err := storeLinks(tx, "song_artists", "song_id", "artist_id", songID, artistIDs); err != nil {
 		return 0, "", err
+	}
+	if err := storeLinks(tx, "song_genres", "song_id", "genre", songID, ex.Genres); err != nil {
+		return 0, "", err
+	}
+	moves, err := regroup(tx, group, songID, oldAlbumID)
+	if err != nil {
+		return 0, "", err
+	}
+	if oldGroup.Valid && oldGroup.String != group {
+		// The songs left behind may be another album without this one.
+		more, err := regroup(tx, oldGroup.String, "", oldAlbumID)
+		if err != nil {
+			return 0, "", err
+		}
+		moves = append(moves, more...)
 	}
 	if err := storeLyrics(tx, songID, ex.Lyrics); err != nil {
 		return 0, "", err
@@ -617,24 +643,18 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, "", err
 	}
+	for _, m := range moves {
+		ix.retags.addAlbum(m.from, m.to)
+	}
 	if existed {
-		ix.retags.add(oldAlbumID, albumID, oldArtistID, artistID)
+		ix.retags.addArtist(oldArtistID, artistIDs[0])
+		var old []string
+		if oldPeople.Valid && json.Unmarshal([]byte(oldPeople.String), &old) == nil && len(old) > 0 {
+			ix.retags.addArtist(ArtistID(old[0]), ownerID)
+		}
 		return resultUpdated, songID, nil
 	}
 	return resultInserted, songID, nil
-}
-
-// freeSongID is the ID for a new song at path. The one derived from the path
-// may belong to a song that was moved away from it; then another one is used.
-func freeSongID(tx *sql.Tx, path string) (string, error) {
-	id := SongID(path)
-	for i := 2; ; i++ {
-		var n int
-		if err := tx.QueryRow("SELECT COUNT(*) FROM songs WHERE id = ?", id).Scan(&n); err != nil || n == 0 {
-			return id, err
-		}
-		id = SongID(fmt.Sprintf("%s\x00%d", path, i))
-	}
 }
 
 // extractMetadata reads tags, duration and cover of the file at path, which
@@ -643,8 +663,8 @@ func freeSongID(tx *sql.Tx, path string) (string, error) {
 func extractMetadata(roots []string, path string, filesize int64, coversDir string, songTags []string, suffix string) (extracted, error) {
 	ex := extracted{
 		Title:       fileStem(path),
-		Artist:      "Unknown Artist",
-		Album:       "Unknown Album",
+		Artist:      unknownArtist,
+		Album:       unknownAlbum,
 		Suffix:      suffix,
 		ContentType: mimeForSuffix(suffix),
 	}
@@ -660,20 +680,29 @@ func extractMetadata(roots []string, path string, filesize int64, coversDir stri
 		logging.Warnf("scan %s: tags over %d bytes are ignored", path, maxTagBytes)
 	}
 	if terr == nil {
-		if v := m.Title(); v != "" {
+		several := readTagValues(path, suffix)
+		if v := several.first("TITLE", m.Title()); v != "" {
 			ex.Title = v
 		}
-		if v := m.Artist(); v != "" {
+		if v := several.first("ARTIST", m.Artist()); v != "" {
 			ex.Artist = v
 		}
-		if v := m.AlbumArtist(); v != "" {
-			ex.AlbumArtist = v
-		}
-		if v := m.Album(); v != "" {
+		if v := several.first("ALBUM", m.Album()); v != "" {
 			ex.Album = v
 		}
-		if v := m.Genre(); v != "" {
-			ex.Genre = sql.NullString{String: v, Valid: true}
+		ex.Artists = several.people("ARTISTS", "ARTIST", ex.Artist)
+		ex.ArtistMBIDs = several.ids("MUSICBRAINZ_ARTISTID", len(ex.Artists))
+		ex.AlbumArtists = several.people("ALBUMARTISTS", "ALBUMARTIST", m.AlbumArtist())
+		ex.AlbumArtMBIDs = several.ids("MUSICBRAINZ_ALBUMARTISTID", len(ex.AlbumArtists))
+		ex.Compilation = several.compilation()
+		if ex.Genres = several["GENRE"]; len(ex.Genres) < 2 {
+			ex.Genres = nil
+			if v := m.Genre(); v != "" {
+				ex.Genres = []string{v}
+			}
+		}
+		if len(ex.Genres) > 0 {
+			ex.Genre = sql.NullString{String: ex.Genres[0], Valid: true}
 		}
 		if y := m.Year(); y > 0 {
 			ex.Year = int64(y)
@@ -687,8 +716,10 @@ func extractMetadata(roots []string, path string, filesize int64, coversDir stri
 		raw := m.Raw()
 		ex.TrackMBID = readMBID(raw, trackMBID)
 		ex.AlbumMBID = readMBID(raw, albumMBID)
-		ex.ArtistMBID = readMBID(raw, artistMBID)
 		ex.Lyrics = lyricsValue(m.Lyrics())
+	}
+	if len(ex.Artists) == 0 {
+		ex.Artists = []string{ex.Artist}
 	}
 	var meta tag.Metadata
 	if terr == nil {
@@ -705,15 +736,9 @@ func extractMetadata(roots []string, path string, filesize int64, coversDir stri
 	ex.Bitrate = info.BitrateKbps
 
 	// Cover art — prefer embedded, fall back to a sibling cover.jpg.
-	albumArtistForKey := ex.AlbumArtist
-	if albumArtistForKey == "" {
-		albumArtistForKey = ex.Artist
-	}
-	albumKey := AlbumID(albumArtistForKey, ex.Album, ex.Year)
-
 	if terr == nil {
 		if pic := m.Picture(); pic != nil && len(pic.Data) > 0 {
-			name, err := savePicture(coversDir, albumKey, pic)
+			name, err := savePicture(coversDir, pic)
 			if err == nil {
 				ex.CoverFilename = sql.NullString{String: name, Valid: true}
 			} else if !errors.Is(err, errNotImage) {
@@ -723,7 +748,7 @@ func extractMetadata(roots []string, path string, filesize int64, coversDir stri
 		}
 	}
 	if !ex.CoverFilename.Valid && !ex.CoverFailed {
-		ex.CoverFilename.String, ex.CoverFailed = findDirCover(roots, path, coversDir, albumKey)
+		ex.CoverFilename.String, ex.CoverFailed = findDirCover(roots, path, coversDir)
 		ex.CoverFilename.Valid = ex.CoverFilename.String != ""
 	}
 	return ex, nil
@@ -755,22 +780,29 @@ func imageExt(head []byte) (string, bool) {
 	return "", false
 }
 
-// savePicture stores an embedded picture as the album's cover. It is
-// rewritten each time, since this runs only for files that changed, so the
-// cover follows the newest embedded artwork.
-func savePicture(coversDir, albumKey string, pic *tag.Picture) (string, error) {
-	if len(pic.Data) > maxCoverBytes {
-		return "", fmt.Errorf("%w: %d bytes", errNotImage, len(pic.Data))
+// savePicture stores an embedded picture, see storeCover.
+func savePicture(coversDir string, pic *tag.Picture) (string, error) {
+	return storeCover(coversDir, pic.Data, ".")
+}
+
+// storeCover stores an image under the hash of its content, so covers never
+// replace each other, whatever album they turn out to belong to, and an image that
+// is there is not written again. kind goes between the hash and the extension.
+func storeCover(coversDir string, data []byte, kind string) (string, error) {
+	if len(data) > maxCoverBytes {
+		return "", fmt.Errorf("%w: %d bytes", errNotImage, len(data))
 	}
-	ext, ok := imageExt(pic.Data)
+	ext, ok := imageExt(data)
 	if !ok {
 		return "", errNotImage
 	}
-	filename := albumKey + "." + ext
-	if err := writeCover(filepath.Join(coversDir, filename), bytes.NewReader(pic.Data)); err != nil {
-		return "", err
+	sum := sha256.Sum256(data)
+	filename := coverPrefix + hex.EncodeToString(sum[:16]) + kind + ext
+	dst := filepath.Join(coversDir, filename)
+	if st, err := os.Stat(dst); err == nil && st.Size() == int64(len(data)) {
+		return filename, nil
 	}
-	return filename, nil
+	return filename, writeCover(dst, bytes.NewReader(data))
 }
 
 // writeCover writes at most maxCoverBytes from r to dst through a temporary

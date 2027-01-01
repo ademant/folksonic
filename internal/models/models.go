@@ -16,6 +16,8 @@ type Album struct {
 	Year     int64
 	CoverArt sql.NullString
 	MBID     sql.NullString
+	// JSON arrays: the artists as {id, name}, the genres of the songs as names.
+	Artists, Genres sql.NullString
 	// Derived from the album's songs.
 	SongCount  int64
 	DurationMs int64
@@ -48,6 +50,8 @@ type Song struct {
 	Meter                                                sql.NullString
 	BPM                                                  sql.NullFloat64
 	BPMConfidence                                        sql.NullFloat64 // 0..1, calculated values only
+	// JSON arrays as in Album: all artists, those of the album, all genres (#265).
+	Artists, AlbumArtists, Genres sql.NullString
 	// Rhythm is the stored rhythm analysis (song_values, JSON), for tinysonicTempo.
 	Rhythm sql.NullString
 }
