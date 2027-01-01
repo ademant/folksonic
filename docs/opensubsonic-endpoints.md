@@ -106,6 +106,7 @@ make no Last.fm or other external lookups.
 **tinysonic vendor extensions** (see below)
 - `tinysonicLibraryInfo`
 - `getLibraryChanges` (extension tinysonicLibraryChanges)
+- `tinysonicSkip` (extension tinysonicSkip): records a skip reported by the client; not a play
 
 **Artist and album information** (stubs)
 - `getArtistInfo`, `getArtistInfo2`
@@ -200,4 +201,5 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 | `tinysonicSongTags` v1 | `tinysonicTags` on songs, when `song_tags` is configured. |
 | `tinysonicUserBpmPattern` v1 | `setUserBpm` takes the optional tap pattern (`beatsPerBar`, `tapped`, `positions`, `positionDeviations`) and songs carry it as `userBpmPattern`. |
 | `tinysonicStreamUrl` v1 | `GET /api/stream-url?id=` (session or device grant) returns a signed `/rest/stream.view` link for one song, valid 2 hours. Accepted only on `stream` and `download`. |
+| `tinysonicSkip` v1 | Endpoint `tinysonicSkip?id=&time=`: records that the caller skipped a song (`time` in ms, optional, as `scrobble` takes it). The client sends it in playlist mode only and decides what counts as a skip. A skip changes no play count. Songs carry the caller's `tinysonicSkipCount`. Endless selection (#246) weights songs by their recent skip rate (90 days, all-time plays). |
 | `tinysonicDeviceGrant` v1 | Our apps sign in with a short code (RFC 8628) and get DPoP-bound tokens: `/api/device/authorize`, `approve`, `token`, `refresh`, `revoke`. The access token is sent as `Authorization: DPoP` with a proof from the same key, valid 15 minutes, for `/rest/*` and `/api/*`. Subsonic clients do not use it. |

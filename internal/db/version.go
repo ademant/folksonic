@@ -41,6 +41,7 @@ var migrations = []migration{
 	{"personal song BPM", migrateUserBpms},
 	{"tap spread with personal song BPM", migrateUserBpmDeviations},
 	{"tap pattern with personal song BPM", migrateUserBpmPatterns},
+	{"client-reported skips", migrateSkipEvents},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio
@@ -424,4 +425,17 @@ func migrateUserBpmPatterns(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// migrateSkipEvents (#250) adds the skips the client reports with
+// tinysonicSkip: one row per report, keyed by the time the client sent, so a
+// retried report is not counted twice. Skips are kept apart from plays.
+func migrateSkipEvents(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS skip_events (
+		user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
+		song_id    TEXT NOT NULL,
+		skipped_ms INTEGER NOT NULL,
+		PRIMARY KEY (user_id, song_id, skipped_ms)
+	)`)
+	return err
 }

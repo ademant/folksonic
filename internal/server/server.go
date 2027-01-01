@@ -543,6 +543,7 @@ func (s *State) routes() http.Handler {
 	register("startScan", s.StartScan)
 	register("tinysonicLibraryInfo", s.TinysonicLibraryInfo)
 	register("getLibraryChanges", s.GetLibraryChanges)
+	register("tinysonicSkip", s.TinysonicSkip)
 
 	// Library — tag browsing
 	register("getArtists", s.GetArtists)

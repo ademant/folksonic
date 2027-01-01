@@ -40,6 +40,8 @@ type playStat struct {
 	LastMs int64
 	// Rating is the caller's star rating (1 to 5, #140), 0 when unrated.
 	Rating int64
+	// Skips is the caller's client-reported skip count (#250), 0 when none.
+	Skips int64
 	// BPM is the caller's own tapped tempo, 0 when there is none.
 	BPM int64
 	// Deviation is the spread of the taps behind BPM, null for older values.
@@ -106,6 +108,17 @@ func repoPlayCounts(ctx context.Context, db *sql.DB, userID int64, ids []any) (p
 	}
 	if err := rated.Err(); err != nil {
 		return nil, err
+	}
+	// Skips are reported by the client and are not plays, so they get their own
+	// query; a song can have skips and no plays.
+	skips, err := repoSkipTotals(ctx, db, userID, ids)
+	if err != nil {
+		return nil, err
+	}
+	for id, n := range skips {
+		p := out[id]
+		p.Skips = n
+		out[id] = p
 	}
 	// A song can have a personal BPM without plays or a rating, so it gets its
 	// own query too.
