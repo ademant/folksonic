@@ -63,6 +63,18 @@ func TestSkipCountsEachReportOnce(t *testing.T) {
 	}
 }
 
+// Skips without a time made in a burst, often within one millisecond, each
+// count: a missing time is not a retry.
+func TestSkipsWithoutTimeInABurstAllCount(t *testing.T) {
+	s, _, key := keyFixture(t)
+	for range 20 {
+		skip(t, s, key, "id=so-2")
+	}
+	if body := songBody(t, s, key, "so-2"); !strings.Contains(body, `"tinysonicSkipCount":20`) {
+		t.Fatalf("expected 20 skips: %s", body)
+	}
+}
+
 // Missing id, bad time and unknown song are refused and record nothing.
 func TestSkipRefusals(t *testing.T) {
 	s, _, key := keyFixture(t)

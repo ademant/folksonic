@@ -37,11 +37,21 @@ func skipWeight(windowSkips, plays int64) float64 {
 // repoRecordSkip stores one skip of songID for userID at skippedMs. A report
 // whose time is already stored is a retry and changes nothing.
 func repoRecordSkip(ctx context.Context, db *sql.DB, userID int64, songID string, skippedMs int64) error {
-	_, err := db.ExecContext(ctx,
+	_, err := repoInsertSkip(ctx, db, userID, songID, skippedMs)
+	return err
+}
+
+// repoInsertSkip is repoRecordSkip, and reports whether a row was stored.
+func repoInsertSkip(ctx context.Context, db *sql.DB, userID int64, songID string, skippedMs int64) (bool, error) {
+	res, err := db.ExecContext(ctx,
 		"INSERT INTO skip_events (user_id, song_id, skipped_ms) VALUES (?, ?, ?) "+
 			"ON CONFLICT(user_id, song_id, skipped_ms) DO NOTHING",
 		userID, songID, skippedMs)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // repoSkipTotals counts all skips of ids for one user.
@@ -93,6 +103,10 @@ func (s *State) TinysonicSkip(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UnixMilli()
 	skippedMs := now
+	// explicit is a time the client gave: a repeat of it is a retry. A missing
+	// or future time means now, and two such skips in one millisecond are two
+	// skips, not a retry (see below).
+	explicit := false
 	if t := queryFirst(r, "time"); t != "" {
 		v, err := strconv.ParseInt(t, 10, 64)
 		if err != nil {
@@ -101,6 +115,7 @@ func (s *State) TinysonicSkip(w http.ResponseWriter, r *http.Request) {
 		}
 		if v > 0 && v <= now {
 			skippedMs = v
+			explicit = true
 		}
 	}
 	song, err := repoFindSong(r.Context(), s.Pool, id)
@@ -112,9 +127,18 @@ func (s *State) TinysonicSkip(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 70, "Song not found")
 		return
 	}
-	if err := repoRecordSkip(r.Context(), s.Pool, caller.ID, id, skippedMs); err != nil {
-		s.dbFailed(w, "skip", err)
-		return
+	// An implicit time is bumped by a millisecond until it is free, so two
+	// skips reported within one millisecond both count.
+	for range 100 {
+		inserted, err := repoInsertSkip(r.Context(), s.Pool, caller.ID, id, skippedMs)
+		if err != nil {
+			s.dbFailed(w, "skip", err)
+			return
+		}
+		if inserted || explicit {
+			break
+		}
+		skippedMs++
 	}
 	writeOK(w, J{})
 }
