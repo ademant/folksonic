@@ -21,6 +21,8 @@ A route without one of those auth calls is a bug unless it is deliberately publi
 
 - Keep the Subsonic envelope exactly. Clients are sensitive to field names and shapes (CLAUDE.md).
 - Mind Subsonic clients that send `GET` and `POST`, and `.view` suffixes: the registration already covers them.
+- `register` and `registerRaw` go through `followMerged` (`internal/server/merge.go`): a request for a merged song's old ID gets the song that was kept. `/api` routes that take song IDs do not get this.
+- Keep counts from the request `int64`: CodeQL reports `int(…)` around `clamp(intParam(r, "count", 50), 1, 500)`.
 - Errors you return need a Subsonic code or an HTTP status that is documented.
 - For a new refusal code (a credential or a grant that is refused), add a `users.Code…` constant in `internal/users/tokens.go`, a message in `refusalMessages` in `internal/server/refusal.go`, and a line in the README's *Refusal codes* table. Log refusals with `s.logRefused`, not with ad-hoc log lines.
 
@@ -43,8 +45,10 @@ A vendor or OpenSubsonic extension goes into `baseOpenSubsonicExtensions` in `in
 
 ## 6. Migrations
 
+A new table that holds personal data by song ID (stars, plays, bookmarks …) must also be added to `mergeOne` in `internal/scanner/merge.go`; otherwise that data is lost when duplicates are merged.
+
 If the endpoint needs a table or a column, follow `internal/db/version.go`: add a numbered step to the `migrations` slice, make it idempotent (`CREATE TABLE IF NOT EXISTS`), and run the migration tests. Changing an existing `CREATE` statement alone does not reach existing databases.
 
 ## 7. Check
 
-`make check`, then confirm in the diff that the doc files changed too: `git diff --stat docs/ README.md`. A new route with no docs change is incomplete.
+`make check` (or `check-fast.sh`, see `ship-change`), then confirm in the diff that the doc files changed too: `git diff --stat docs/ README.md`. A new route with no docs change is incomplete.
