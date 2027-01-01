@@ -137,6 +137,10 @@ func (s *State) albumList(w http.ResponseWriter, r *http.Request, wrap string) {
 	}
 	size := clamp(intParam(r, "size", 10), 0, 500) // size=0 is an empty page, not 1 (#190)
 	offset := max0(intParam(r, "offset", 0))
+	seed, ok := seedParam(w, r)
+	if !ok {
+		return
+	}
 	q, err := albumListQuery(listType, caller.ID, intParamPtr(r, "fromYear"), intParamPtr(r, "toYear"), queryFirst(r, "genre"))
 	var bp badParam
 	if errors.As(err, &bp) {
@@ -158,6 +162,15 @@ func (s *State) albumList(w http.ResponseWriter, r *http.Request, wrap string) {
 	setTotal(w, int(total))
 	if headDone(w, r) {
 		return
+	}
+	if seed != "" && listType == "random" {
+		ids, err := repoStrings(ctx, s.Pool, "SELECT a.id FROM "+q.from+q.where, q.args...)
+		if err != nil {
+			s.dbFailed(w, "albumList", err)
+			return
+		}
+		q = albumQuery{from: "json_each(?) j JOIN albums a ON a.id = j.value", args: []any{shuffled(ids, seed, size, offset)}, order: "ORDER BY j.key"}
+		offset = 0
 	}
 	albums, err := repoAlbumListPage(ctx, s.Pool, q, size, offset)
 	if err != nil {

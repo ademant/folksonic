@@ -72,6 +72,7 @@ Copy `smolsonic.example.toml` to `smolsonic.toml` for local testing. Don't commi
 | `internal/server/api_users.go` | JSON endpoints for accounts, API keys and pairing |
 | `internal/server/webauthn.go` | Passkey (WebAuthn) registration and sign-in |
 | `internal/server/library.go` | Librarian library page (`/library`, `static/library.html`), `/api/library/*`, background analysis job runner |
+| `internal/server/transcode.go`, `transcode_cache.go` | On-request transcoding with ffmpeg, and the cache of finished transcodes |
 | `internal/server/paging.go`, `minimal.go` | `tinysonicPaging` / `tinysonicLibraryInfo` and `tinysonicMinimal` vendor extensions |
 | `internal/logging/` | Leveled logging (`log/slog` handler, `log_level`), journald priority prefixes |
 | `internal/bpm/` | Tempo estimation (pure Go) and ffmpeg decoding for BPM calculation |

@@ -973,13 +973,17 @@ func (s *State) GetRandomSongs(w http.ResponseWriter, r *http.Request) {
 	to := intParamPtr(r, "toYear")
 	genre := queryFirst(r, "genre")
 	folder := folderParam(r)
+	seed, ok := seedParam(w, r)
+	if !ok {
+		return
+	}
 	if total, err := repoCountRandomSongs(r.Context(), s.Pool, from, to, genre, folder); err == nil {
 		setTotal(w, total)
 	}
 	if headDone(w, r) {
 		return
 	}
-	songs, err := repoRandomSongs(r.Context(), s.Pool, size, from, to, genre, folder)
+	songs, err := repoRandomSongs(r.Context(), s.Pool, size, max0(intParam(r, "offset", 0)), seed, from, to, genre, folder)
 	if err != nil {
 		s.dbFailed(w, "GetRandomSongs", err)
 		return
@@ -1175,7 +1179,7 @@ func (s *State) Stream(w http.ResponseWriter, r *http.Request) {
 	// timeOffset, #245); everything else keeps the original and its ranges.
 	if spec, ok := s.transcodeFor(r, id); ok {
 		if ffmpeg, ok := s.ffmpegFor(); ok {
-			if s.serveWithFFmpeg(w, r, f, spec, contentType, ffmpeg) {
+			if s.serveWithFFmpeg(w, r, f, id, spec, contentType, ffmpeg) {
 				return
 			}
 		}
@@ -1559,12 +1563,14 @@ func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
 	// a client never gets a success for an edit that was not stored, or a
 	// half-applied one (#173).
 	id := existingID
+	var skipped []string
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if existingID == "" {
 			id = newPlaylistID()
 			if err := repoCreatePlaylist(ctx, tx, caller.ID, id, name, now); err != nil {
 				return err
 			}
+			songIDs, skipped = withoutRepeats(nil, songIDs)
 			return repoAppendPlaylistSongs(ctx, tx, id, songIDs)
 		}
 		pl, err := repoFindPlaylist(ctx, tx, caller.ID, id)
@@ -1579,6 +1585,13 @@ func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		if err != nil || len(songIDs) == 0 {
 			return err
 		}
+		// Apps send the whole list to reorder it. What was in an old playlist
+		// twice may stay twice.
+		before, err := repoPlaylistSongIDs(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		songIDs, skipped = withoutRepeats(before, songIDs)
 		return repoReplacePlaylistSongs(ctx, tx, id, songIDs)
 	})
 	if err != nil {
@@ -1607,7 +1620,7 @@ func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		durMs += sg.DurationMs
 		entry = append(entry, s.songToChild(sg, plays))
 	}
-	writeOK(w, J{
+	writeOK(w, skippedSongs(J{
 		"playlist": J{
 			"id":        pl.ID,
 			"name":      pl.Name,
@@ -1620,7 +1633,36 @@ func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
 			"coverArt":  nil,
 			"entry":     entry,
 		},
-	})
+	}, skipped))
+}
+
+// withoutRepeats splits ids into those to store and those that would repeat a song
+// (#289). A song may be stored as often as it is in before, and at least once.
+func withoutRepeats(before, ids []string) (keep, skipped []string) {
+	allowed := map[string]int{}
+	for _, id := range before {
+		allowed[id]++
+	}
+	stored := map[string]int{}
+	for _, id := range ids {
+		if stored[id] >= max(1, allowed[id]) {
+			if !slices.Contains(skipped, id) {
+				skipped = append(skipped, id)
+			}
+			continue
+		}
+		stored[id]++
+		keep = append(keep, id)
+	}
+	return keep, skipped
+}
+
+// skippedSongs adds the songs that were not added to an answer, if any.
+func skippedSongs(answer J, skipped []string) J {
+	if len(skipped) > 0 {
+		answer["tinysonicSkippedSongs"] = skipped
+	}
+	return answer
 }
 
 func (s *State) UpdatePlaylist(w http.ResponseWriter, r *http.Request) {
@@ -1655,6 +1697,7 @@ func (s *State) UpdatePlaylist(w http.ResponseWriter, r *http.Request) {
 	now := nowISO8601()
 	// One transaction, every error reported (#173). Removals use the indexes
 	// of the playlist before this call, so they run before the additions.
+	var skipped []string
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		if v, ok := singleParam(r, "name"); ok {
 			if err := repoRenamePlaylist(ctx, tx, caller.ID, id, v, now); err != nil {
@@ -1666,13 +1709,14 @@ func (s *State) UpdatePlaylist(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		current, err := repoPlaylistSongIDs(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		if len(idx) > 0 {
-			current, err := repoPlaylistSongIDs(ctx, tx, id)
-			if err != nil {
-				return err
-			}
-			sort.Sort(sort.Reverse(sort.IntSlice(idx)))
-			for _, i := range idx {
+			slices.Sort(idx)
+			idx = slices.Compact(idx) // the same index twice is one song
+			for _, i := range slices.Backward(idx) {
 				if i >= 0 && i < len(current) {
 					current = append(current[:i], current[i+1:]...)
 				}
@@ -1681,13 +1725,25 @@ func (s *State) UpdatePlaylist(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		return repoAppendPlaylistSongs(ctx, tx, id, queryAll(r, "songIdToAdd"))
+		// A song that is in the playlist, or twice in this call, is not added
+		// again. The app may repeat a call whose answer it did not get.
+		var add []string
+		for _, sid := range queryAll(r, "songIdToAdd") {
+			if slices.Contains(current, sid) || slices.Contains(add, sid) {
+				if !slices.Contains(skipped, sid) {
+					skipped = append(skipped, sid)
+				}
+				continue
+			}
+			add = append(add, sid)
+		}
+		return repoAppendPlaylistSongs(ctx, tx, id, add)
 	})
 	if err != nil {
 		s.dbFailed(w, "updatePlaylist", err)
 		return
 	}
-	writeOK(w, J{})
+	writeOK(w, skippedSongs(J{}, skipped))
 }
 
 // inTx runs fn in a transaction, committed when fn returns nil.

@@ -24,7 +24,7 @@ func TestTranscodingDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Transcoding{Enabled: true, Formats: []string{"opus", "mp3"}, MaxConcurrent: 2}
+	want := Transcoding{Enabled: true, Formats: []string{"opus", "mp3"}, MaxConcurrent: 2, CacheDir: filepath.Join(filepath.Dir(c.DatabasePath), "transcodes")}
 	if !reflect.DeepEqual(c.Transcoding, want) {
 		t.Fatalf("defaults = %+v, want %+v", c.Transcoding, want)
 	}
@@ -48,6 +48,7 @@ func TestTranscodingRejectsBadValues(t *testing.T) {
 		"[transcoding]\nformats = [\"opus;rm\"]\n",
 		"[transcoding]\nmax_concurrent = 0\n",
 		"[transcoding]\nmax_concurrent = 99\n",
+		"[transcoding]\ncache_max_mb = -1\n",
 	} {
 		_, err := loadWithTranscoding(t, extra)
 		if err == nil {

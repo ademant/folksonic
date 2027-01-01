@@ -4,5 +4,6 @@
 *.db-shm
 *.db-wal
 /covers/
+/transcodes/
 /smolsonic.toml
 /dist/

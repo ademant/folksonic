@@ -218,7 +218,7 @@ func TestListEndpointsWithoutPerRowQueries(t *testing.T) {
 		t.Fatalf("starred artists: %+v %v", artists, err)
 	}
 
-	random, err := repoRandomSongs(ctx, s.Pool, 3, nil, nil, "folk", nil)
+	random, err := repoRandomSongs(ctx, s.Pool, 3, 0, "", nil, nil, "folk", nil)
 	if err != nil || len(random) != 3 {
 		t.Fatalf("random: %d %v", len(random), err)
 	}

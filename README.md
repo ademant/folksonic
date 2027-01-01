@@ -259,6 +259,8 @@ Configuration is checked at startup:
 | `transcoding.enabled` | Serve lower bitrates and other formats on request (`stream` with `maxBitRate`, `format` or `timeOffset`, #245). Default `true`. Needs ffmpeg (`ffmpeg_path`); without it the original is served. `maxBitRate` is a limit: MP3 rounds down to the next bitrate it has (#277). Transcodes are stereo or mono; surround is mixed down. `timeOffset` alone, or with `format=raw`, cuts the original without encoding it again (FLAC, MP3, Ogg, Opus, M4A, AAC, WAV and WMA; #284). Other formats are transcoded, and with `raw` sent whole. |
 | `transcoding.formats` | Output formats a client may ask for: `opus` (Ogg, preferred when only a bitrate is given) and `mp3`. Default both. Any other format gets the original. |
 | `transcoding.max_concurrent` | Transcodes running at once, 1–16. Default 2. A transcode over the cap gets HTTP 503 with `Retry-After`. Each transcode also counts against `max_streams`. |
+| `transcoding.cache_max_mb` | Keep finished transcodes up to this size, in MiB, and serve them again without ffmpeg, with a length and byte ranges. Over it, those not played for longest are removed. Default `0`: none are kept. See [Transcode cache](#transcode-cache). |
+| `transcoding.cache_dir` | Where they are kept. Default `transcodes`, resolved like the other relative paths; with the systemd unit set an absolute path under `/var/lib/tinysonic`. |
 | `db_cache_mb`        | SQLite page cache per database connection, in MiB. Default 4; at least 1. Hot pages are also held by the memory map and the OS cache, so a small value costs little speed. Raise it for a large library on a host with spare memory. |
 | `legacy_password_auth` | Allow Subsonic clients to sign in with `u`/`p` on every request. Default `false` (since #175): Subsonic calls need an API key (or a session), and `u`/`p` gets error 42. Set `true` for clients that cannot use an API key; the startup log warns that the password then travels in every request URL. |
 | `trusted_proxies`    | Addresses (IPs or CIDR ranges) of reverse proxies whose `X-Forwarded-For` is believed. Empty by default: the connecting address is the client. See [Sign-in limits](#sign-in-limits). |
@@ -269,6 +271,24 @@ Configuration is checked at startup:
 | `tls_cert`, `tls_key` | PEM certificate and private key: serve HTTPS directly, without a proxy. Both or neither. `tinysonic cert` makes them. When set, the server accepts only HTTPS. |
 | `[site]` table       | Public description: `name`, `description`, `contact` (email or URL), `repository` (default `https://github.com/ademant/folksonic`), `impressum_file` (a Markdown file), `lang` (page language, default `en`) and `impressum_lang` (default `lang`). Empty fields are not shown. See [Public pages](#public-pages). |
 | `[oidc]` table       | Optional single sign-on with an OpenID Connect provider: `issuer`, `client_id` and optional `client_secret`. Needs `base_url`. See [Single sign-on](#single-sign-on). Off unless `issuer` is set. |
+
+### Transcode cache
+
+With `cache_max_mb` set, a transcode of a whole song is written to `cache_dir`
+while it is sent (#268):
+
+- A song asked for again in the same format and bitrate comes from the file, so
+  it starts at once, can be seeked and takes no transcode slot.
+- Requests for a transcode that is still running read along with it, in one
+  slot. Until it is complete there is no length and no byte range.
+- It runs on when the client leaves, and is kept. Such a transcode ends early when
+  another one needs its slot.
+- A failed or ended transcode is not kept. If it fails on the way, the
+  connection is aborted, so a client does not take the part for the whole.
+- A changed file is transcoded again. Transcodes with `timeOffset` are not kept.
+
+The size counts finished files only; the running ones come on top. Files being
+sent are not removed. The directory can be emptied while the server is stopped.
 
 ## Roles
 
@@ -455,7 +475,10 @@ search and starred endpoints. `HEAD` returns only these headers. Every list has
 a stable order (id as last tie-breaker), so paging neither skips nor repeats
 items; `getArtists`/`getIndexes` page over the article-free sorted list and
 group each page by letter. Random lists ignore `offset` but report the number
-of candidates. Every count is capped at 500, the standard
+of candidates. Since version 2 they take a `seed` (up to 64 characters, chosen
+by the client): `getRandomSongs` and the album lists of type `random` then have
+an order that depends only on the seed, so `offset` pages through one shuffle.
+Songs added or removed meanwhile leave the order of the others (#286). Every count is capped at 500, the standard
 `songCount`/`albumCount`/`artistCount` and `count` included (#114): a client
 that asks for more gets 500 and must page with the offset, until a page comes
 back short or the offset reaches the `X-Total-Count…` header (#202).
@@ -998,7 +1021,10 @@ words, in the query as in the library, so `AC/DC` and `ac dc` find the same,
 and `L'amour` finds `L’amour` (#261).
 
 **Playlists** — `getPlaylists`, `getPlaylist`, `createPlaylist`,
-`updatePlaylist`, `deletePlaylist`
+`updatePlaylist`, `deletePlaylist`. A song is in a playlist once: adding one that is
+there is answered `ok` and changes nothing, and `tinysonicSkippedSongs` in the
+answer lists the ids not added (extension `tinysonicSkippedSongs`, #289).
+Playlists that hold a song twice from before keep it.
 
 **Starring** — `star`, `unstar`. Only an existing song, album or artist can be
 starred (error 70 otherwise); `unstar` takes any id, so old entries can be

@@ -114,6 +114,10 @@ covers_dir = "covers"
 # enabled        = true
 # formats        = ["opus", "mp3"]
 # max_concurrent = 2
+# Keep finished transcodes up to this size in MiB, to play them again without
+# ffmpeg. 0 keeps none.
+# cache_max_mb   = 0
+# cache_dir      = "transcodes"
 
 # SQLite page cache per connection, in MiB (at least 1). Small by default for a shared host.
 # db_cache_mb = 4

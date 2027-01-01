@@ -208,32 +208,47 @@ func repoFindSong(ctx context.Context, db *sql.DB, id string) (*models.Song, err
 	return &s, nil
 }
 
-func repoRandomSongs(ctx context.Context, db *sql.DB, size int64, fromYear, toYear *int64, genre string, folder *folderFilter) ([]models.Song, error) {
+// repoRandomSongs draws size songs. With a seed the order is fixed, and offset
+// counts from its start (#286); without one, offset has no meaning.
+func repoRandomSongs(ctx context.Context, db *sql.DB, size, offset int64, seed string, fromYear, toYear *int64, genre string, folder *folderFilter) ([]models.Song, error) {
+	where, args := randomFilter(fromYear, toYear, genre, folder)
+	if seed != "" {
+		ids, err := repoStrings(ctx, db, "SELECT id FROM songs WHERE "+where, args...)
+		if err != nil {
+			return nil, err
+		}
+		return queryManySongs(ctx, db, "SELECT "+songCols+" FROM json_each(?) j JOIN songs s ON s.id = j.value ORDER BY j.key",
+			shuffled(ids, seed, size, offset))
+	}
 	// Only rowids are shuffled (#200): the full song columns, with their
 	// subquery, are read for the size rows picked, not for every song.
-	inner := "SELECT rowid FROM songs WHERE 1=1" + folder.songs("songs")
-	var args []any
-	if fromYear != nil {
-		inner += " AND year >= ?"
-		args = append(args, *fromYear)
-	}
-	if toYear != nil {
-		inner += " AND year <= ?"
-		args = append(args, *toYear)
-	}
-	if genre != "" {
-		inner += " AND id IN (SELECT song_id FROM song_genres WHERE genre = ?)"
-		args = append(args, genre)
-	}
-	inner += " ORDER BY RANDOM() LIMIT ?"
-	args = append(args, size)
-	songs, err := queryManySongs(ctx, db, "SELECT "+songCols+" FROM songs s WHERE s.rowid IN ("+inner+")", args...)
+	inner := "SELECT rowid FROM songs WHERE " + where + " ORDER BY RANDOM() LIMIT ?"
+	songs, err := queryManySongs(ctx, db, "SELECT "+songCols+" FROM songs s WHERE s.rowid IN ("+inner+")", append(args, size)...)
 	if err != nil {
 		return nil, err
 	}
 	// IN returns rowid order; shuffle again so the answer is random too.
 	rand.Shuffle(len(songs), func(i, j int) { songs[i], songs[j] = songs[j], songs[i] })
 	return songs, nil
+}
+
+// randomFilter is the condition of getRandomSongs on the songs table.
+func randomFilter(fromYear, toYear *int64, genre string, folder *folderFilter) (string, []any) {
+	where := "1=1" + folder.songs("songs")
+	var args []any
+	if fromYear != nil {
+		where += " AND year >= ?"
+		args = append(args, *fromYear)
+	}
+	if toYear != nil {
+		where += " AND year <= ?"
+		args = append(args, *toYear)
+	}
+	if genre != "" {
+		where += " AND id IN (SELECT song_id FROM song_genres WHERE genre = ?)"
+		args = append(args, genre)
+	}
+	return where, args
 }
 
 func repoDistinctGenres(ctx context.Context, db *sql.DB) ([]genreRow, error) {
@@ -668,21 +683,8 @@ func repoCount(ctx context.Context, db *sql.DB, q string, args ...any) (int, err
 
 // repoCountRandomSongs counts the songs getRandomSongs draws from.
 func repoCountRandomSongs(ctx context.Context, db *sql.DB, fromYear, toYear *int64, genre string, folder *folderFilter) (int, error) {
-	q := "SELECT COUNT(*) FROM songs WHERE 1=1" + folder.songs("songs")
-	var args []any
-	if fromYear != nil {
-		q += " AND year >= ?"
-		args = append(args, *fromYear)
-	}
-	if toYear != nil {
-		q += " AND year <= ?"
-		args = append(args, *toYear)
-	}
-	if genre != "" {
-		q += " AND id IN (SELECT song_id FROM song_genres WHERE genre = ?)"
-		args = append(args, genre)
-	}
-	return repoCount(ctx, db, q, args...)
+	where, args := randomFilter(fromYear, toYear, genre, folder)
+	return repoCount(ctx, db, "SELECT COUNT(*) FROM songs WHERE "+where, args...)
 }
 
 // repoCountSearch counts the matches of a search term in table (artists,

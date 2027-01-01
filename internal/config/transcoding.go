@@ -17,12 +17,18 @@ type Transcoding struct {
 	// MaxConcurrent caps the transcodes running at once; more are refused with
 	// 503 until one ends. Default 2.
 	MaxConcurrent int `toml:"max_concurrent"`
+	// CacheMaxMB is the size in MiB up to which finished transcodes are kept, to
+	// play them again without ffmpeg (#268). 0, the default, keeps none.
+	CacheMaxMB int `toml:"cache_max_mb"`
+	// CacheDir is where they are kept. Default "transcodes".
+	CacheDir string `toml:"cache_dir"`
 }
 
 // Transcoding defaults and limits.
 const (
 	DefaultTranscodeMaxConcurrent = 2
 	maxTranscodeConcurrent        = 16
+	maxTranscodeCacheMB           = 1 << 20
 )
 
 // TranscodeFormats are the formats the server can produce.
@@ -41,6 +47,12 @@ func (t *Transcoding) normalise(enabledSet, formatsSet, concurrentSet bool) erro
 		if !slices.Contains(TranscodeFormats, f) {
 			return fmt.Errorf("config: transcoding.formats: %q is not one of %v", f, TranscodeFormats)
 		}
+	}
+	if t.CacheMaxMB < 0 || t.CacheMaxMB > maxTranscodeCacheMB {
+		return fmt.Errorf("config: transcoding.cache_max_mb must be between 0 and %d", maxTranscodeCacheMB)
+	}
+	if t.CacheDir == "" {
+		t.CacheDir = "transcodes"
 	}
 	if !concurrentSet {
 		t.MaxConcurrent = DefaultTranscodeMaxConcurrent
