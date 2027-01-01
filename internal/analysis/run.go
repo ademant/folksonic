@@ -212,10 +212,10 @@ func storeTx(ctx context.Context, tx *sql.Tx, songID string, r Run, version stri
 	}
 	for _, f := range r.Features {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO analysis (song_id, feature, tool, tool_version, analysed_ms, error) VALUES (?, ?, ?, ?, ?, ?)
+			`INSERT INTO analysis (song_id, feature, tool, tool_version, result_version, analysed_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(song_id, feature) DO UPDATE SET tool = excluded.tool, tool_version = excluded.tool_version,
-			   analysed_ms = excluded.analysed_ms, error = excluded.error`,
-			songID, f, r.Group.Tool, version, now, errText); err != nil {
+			   result_version = excluded.result_version, analysed_ms = excluded.analysed_ms, error = excluded.error`,
+			songID, f, r.Group.Tool, version, r.Group.resultVersion, now, errText); err != nil {
 			return nil, err
 		}
 		v, ok := vals[f]

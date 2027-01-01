@@ -205,20 +205,20 @@ func TestListEndpointsWithoutPerRowQueries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	songs, err := repoStarredSongs(ctx, s.Pool, admin)
+	songs, err := repoStarredSongs(ctx, s.Pool, admin, nil)
 	if err != nil || len(songs) != 2 || songs[0].Song.ID != "so-4" || songs[0].When != "2026-01-02T00:00:00Z" || songs[1].Song.Title != "Same" {
 		t.Fatalf("starred songs: %+v %v", songs, err)
 	}
-	albums, err := repoStarredAlbums(ctx, s.Pool, admin)
+	albums, err := repoStarredAlbums(ctx, s.Pool, admin, nil)
 	if err != nil || len(albums) != 1 || albums[0].Album.SongCount != 2 || albums[0].Album.DurationMs != 2000 {
 		t.Fatalf("starred albums: %+v %v", albums, err)
 	}
-	artists, err := repoStarredArtists(ctx, s.Pool, admin)
+	artists, err := repoStarredArtists(ctx, s.Pool, admin, nil)
 	if err != nil || len(artists) != 1 || artists[0].Artist.Name != "Charlie" {
 		t.Fatalf("starred artists: %+v %v", artists, err)
 	}
 
-	random, err := repoRandomSongs(ctx, s.Pool, 3, nil, nil, "folk")
+	random, err := repoRandomSongs(ctx, s.Pool, 3, nil, nil, "folk", nil)
 	if err != nil || len(random) != 3 {
 		t.Fatalf("random: %d %v", len(random), err)
 	}
@@ -242,7 +242,7 @@ func TestListEndpointsWithoutPerRowQueries(t *testing.T) {
 		t.Fatalf("playlist totals: %v", pl)
 	}
 
-	counts, err := repoAlbumCountsByArtist(ctx, s.Pool, []string{"ar-1", "ar-2"})
+	counts, err := repoAlbumCountsByArtist(ctx, s.Pool, []string{"ar-1", "ar-2"}, nil)
 	if err != nil || counts["ar-1"] != 2 || counts["ar-2"] != 0 || counts["ar-3"] != 0 {
 		t.Fatalf("album counts: %v %v", counts, err)
 	}

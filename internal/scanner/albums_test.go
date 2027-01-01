@@ -371,10 +371,6 @@ func TestMigrateAlbums(t *testing.T) {
 	put(t, filepath.Join(music, "x/b.mp3"), tagged("TIT2", "2", "TPE1", "B", "TPE2", "VA", "TALB", "T", "TYER", "2000"))
 	put(t, filepath.Join(music, "x/c.mp3"), tagged("TIT2", "3", "TPE1", "B", "TPE2", "VA", "TALB", "T", "TYER", "2001"))
 	mustScan(t, pool, &Progress{}, music)
-	var version int
-	if err := pool.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		t.Fatal(err)
-	}
 	// The library as the version before left it.
 	for _, q := range []string{
 		"INSERT INTO albums (id, title, artist, artist_id, year) SELECT 'al-2000', title, artist, artist_id, 2000 FROM albums",
@@ -387,7 +383,7 @@ func TestMigrateAlbums(t *testing.T) {
 		"UPDATE songs SET album_group = NULL, album_artists = NULL", "UPDATE albums SET group_key = NULL",
 		"INSERT INTO users (id, username, role, status, created_at) VALUES (1, 'u', 'user', 'active', '2026-01-01T00:00:00Z')",
 		"INSERT INTO starred (user_id, id, starred_at) VALUES (1, 'al-2001', '2026-01-01T00:00:00Z')",
-		fmt.Sprintf("PRAGMA user_version = %d", version-1),
+		"PRAGMA user_version = 25", // before migrateAlbums
 	} {
 		mustExec(t, pool, q)
 	}

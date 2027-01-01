@@ -20,12 +20,19 @@ import (
 type adapter interface {
 	// version identifies the tool's output, recorded with each value.
 	version(ctx context.Context, command string) string
+	// resultVersion is raised when the tool's values change in meaning or
+	// quality (#276). Results of a lower version are calculated again, for the
+	// whole library: name it in the release notes. The text of version is no
+	// guide, as ffmpeg's changes with every system update.
+	resultVersion() int
 	run(ctx context.Context, command, path string, durationSec float64, features []string, memLimit int64) (Values, error)
 }
 
 // ── builtin: pure-Go BPM estimate on audio decoded by ffmpeg ───────────────
 
 type builtinAdapter struct{}
+
+func (builtinAdapter) resultVersion() int { return 1 }
 
 func (builtinAdapter) version(context.Context, string) string { return "1" }
 
@@ -44,6 +51,8 @@ func (builtinAdapter) run(ctx context.Context, ffmpeg, path string, durationSec 
 // ── ffmpeg: EBU R128 loudness and true peak (ebur128 filter) ───────────────
 
 type ffmpegAdapter struct{}
+
+func (ffmpegAdapter) resultVersion() int { return 1 }
 
 func (ffmpegAdapter) version(ctx context.Context, ffmpeg string) string {
 	out, _, err := runTool(ctx, ffmpeg, []string{"-hide_banner", "-version"}, nil, 0)
@@ -119,6 +128,8 @@ const folksentiaBins = 150
 const essentiaMaxBeatConfidence = 5.32
 
 type folksentiaAdapter struct{}
+
+func (folksentiaAdapter) resultVersion() int { return 1 }
 
 // folksentia has no --version. Schemas 1 and 2 give the same values (schema 2
 // only reports the key as numbers), so the tag stays "schema-1" and existing

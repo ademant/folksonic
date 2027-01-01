@@ -71,6 +71,13 @@ func main() {
 	if err := users.AdoptLegacyData(context.Background(), pool); err != nil {
 		logging.Fatalf("users: adopting existing playlists and stars: %v", err)
 	}
+	folders := make([]db.MusicFolder, 0, len(cfg.MusicDirs))
+	for _, d := range cfg.MusicDirs {
+		folders = append(folders, db.MusicFolder{Path: d, Name: cfg.MusicDirName(d)})
+	}
+	if err := db.SyncMusicFolders(context.Background(), pool, folders); err != nil {
+		logging.Fatalf("db: music folders: %v", err)
+	}
 	if changed, err := db.SyncSongTags(context.Background(), pool, cfg.SongTags); err != nil {
 		logging.Fatalf("db: song_tags: %v", err)
 	} else if changed {

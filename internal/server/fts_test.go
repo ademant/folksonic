@@ -49,7 +49,7 @@ func TestSearchFindsPunctuatedNames(t *testing.T) {
 		"AC/DC": "AC/DC", "ac dc": "AC/DC", "Don't Stop": "Don't Stop", "don’t": "Don't Stop", "P!nk": "P!nk",
 		"Mc.Donald": "Mc.Donald", "L’amour": "L’amour", "L'amour": "L’amour", "jean-luc": "Jean-Luc", "R.E.M.": "R.E.M.",
 	} {
-		found, err := repoSearchArtists(context.Background(), s.Pool, query, 10, 0)
+		found, err := repoSearchArtists(context.Background(), s.Pool, query, 10, 0, nil)
 		if err != nil {
 			t.Fatalf("%q: %v", query, err)
 		}

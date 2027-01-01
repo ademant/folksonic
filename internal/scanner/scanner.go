@@ -20,6 +20,7 @@ import (
 
 	"github.com/tsirysndr/tinysonic/internal/audioinfo"
 	"github.com/tsirysndr/tinysonic/internal/logging"
+	"github.com/tsirysndr/tinysonic/internal/translit"
 )
 
 var audioExts = map[string]bool{
@@ -540,8 +541,8 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		    disc_number, year, duration_ms, bitrate, filesize, suffix, content_type, cover_art, mtime, mbid, tags, created_at,
 		    rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rg_base_gain, meter,
 		    bpm, bpm_source, bpm_at, file_size, file_mtime_ms, music_hash, file_ctime_ns, sidecars,
-		    album_artists, compilation, album_mbid, album_group)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		    album_artists, compilation, album_mbid, album_group, latin)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   path = excluded.path,
 		   title = excluded.title,
@@ -578,33 +579,35 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		   compilation = excluded.compilation,
 		   album_mbid = excluded.album_mbid,
 		   album_group = excluded.album_group,
+		   latin = excluded.latin,
 		   -- A BPM from an assigned analysis tool (bpm_source is the tool's
-		   -- name) is kept while the audio is unchanged (?40 is 1 when it
+		   -- name) is kept while the audio is unchanged (?41 is 1 when it
 		   -- changed); the tool runs again otherwise. Apart from that a BPM tag
 		   -- always wins. A calculated BPM survives a re-read while the audio or
 		   -- at least its length is unchanged (tag edits, forced re-reads, also
 		   -- one that corrects the length, #274), and is cleared when the
 		   -- recording changed.
-		   bpm = CASE WHEN ?40 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
+		   bpm = CASE WHEN ?41 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
 		              WHEN excluded.bpm IS NOT NULL THEN excluded.bpm
-		              WHEN songs.bpm_source = 'calc' AND (?40 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
-		   bpm_source = CASE WHEN ?40 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
+		              WHEN songs.bpm_source = 'calc' AND (?41 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
+		   bpm_source = CASE WHEN ?41 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
 		              WHEN excluded.bpm IS NOT NULL THEN 'tag'
-		              WHEN songs.bpm_source = 'calc' AND (?40 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
-		   bpm_confidence = CASE WHEN ?40 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
+		              WHEN songs.bpm_source = 'calc' AND (?41 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
+		   bpm_confidence = CASE WHEN ?41 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
 		              WHEN excluded.bpm IS NULL AND songs.bpm_source = 'calc'
-		              AND (?40 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
-		   bpm_at = CASE WHEN ?40 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
+		              AND (?41 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
+		   bpm_at = CASE WHEN ?41 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
 		              WHEN excluded.bpm IS NOT NULL THEN
 		                   CASE WHEN songs.bpm_source = 'tag' AND songs.bpm = excluded.bpm THEN songs.bpm_at ELSE excluded.bpm_at END
-		              WHEN songs.bpm_source = 'calc' AND (?40 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
+		              WHEN songs.bpm_source = 'calc' AND (?41 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
 		songID, path, ex.Title, ex.Artist, artistIDs[0], ex.Album, oldAlbumID,
 		ex.Genre, ex.Track, ex.Disc, yearOpt, ex.DurationMs, ex.Bitrate,
 		filesize, ex.Suffix, ex.ContentType, ex.CoverFilename, mtime, ex.TrackMBID, ex.Tags,
 		now,
 		au.TrackGain, au.AlbumGain, au.TrackPeak, au.AlbumPeak, au.BaseGain, au.Meter,
 		au.BPM, bpmSource, bpmAt, filesize, mtimeMs, hash, ctime, sidecars,
-		people, ex.Compilation, ex.AlbumMBID, group, boolInt(audioChanged),
+		people, ex.Compilation, ex.AlbumMBID, group,
+		translit.Index(ex.Title, ex.Artist, ex.Album, ex.Genre.String), boolInt(audioChanged),
 	); err != nil {
 		return 0, "", err
 	}

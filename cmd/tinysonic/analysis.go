@@ -119,6 +119,16 @@ func runAnalysis(args []string) error {
 		fmt.Fprintln(os.Stderr)
 	}
 	fmt.Printf("%d tracks, %d changed, %d failed\n", len(tasks), changed, failed)
+	if sub == "pending" && ctx.Err() == nil {
+		missing, outdated, err := plan.Open(ctx, pool)
+		if err != nil {
+			return err
+		}
+		if missing+outdated > 0 {
+			fmt.Printf("%s (%s): %d tracks without a result, %d with one of an older version; write their jobs with: tinysonic analysis export -pending\n",
+				analysis.OfflineTool, analysis.OfflineOnly, missing, outdated)
+		}
+	}
 	return ctx.Err()
 }
 
@@ -128,7 +138,7 @@ func runAnalysisExport(args []string) error {
 	fs := flag.NewFlagSet("analysis export", flag.ContinueOnError)
 	cfgPath := fs.String("c", "smolsonic.toml", "path to the TOML config file")
 	all := fs.Bool("all", false, "every song")
-	pending := fs.Bool("pending", false, "only songs with features folksentia has not analysed yet")
+	pending := fs.Bool("pending", false, "only songs that folksentia has not analysed yet, or in an older version")
 	features := fs.String("features", "", "comma-separated features (default: every feature assigned to folksentia)")
 	out := fs.String("out", "", "file to write the job list to (\"-\" for stdout)")
 	if err := fs.Parse(reorderFlags(args)); err != nil {

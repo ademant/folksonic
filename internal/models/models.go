@@ -52,6 +52,8 @@ type Song struct {
 	BPMConfidence                                        sql.NullFloat64 // 0..1, calculated values only
 	// JSON arrays as in Album: all artists, those of the album, all genres (#265).
 	Artists, AlbumArtists, Genres sql.NullString
+	// Loudness is the stored loudness analysis as JSON (#285).
+	Loudness sql.NullString
 	// Rhythm is the stored rhythm analysis (song_values, JSON), for tinysonicTempo.
 	Rhythm sql.NullString
 }

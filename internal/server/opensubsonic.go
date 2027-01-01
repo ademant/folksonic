@@ -18,7 +18,8 @@ var baseOpenSubsonicExtensions = []J{
 	{"name": "tinysonicDevicePairing", "versions": []int{1}},     // key-bound pairing with a verification code confirmed on both sides (#101, #103)
 	{"name": "tinysonicDeviceGrant", "versions": []int{1}},       // device grant tokens for our apps: /api/device/*, see grant.go (#93)
 	{"name": "songLyrics", "versions": []int{1}},                 // getLyricsBySongId, lyrics from tags and .lrc files, timed or not (#142, #272)
-	{"name": "tinysonicRadio", "versions": []int{1}},             // startRadio and getRadioSongs: endless song sessions, see radio.go (#246)
+	{"name": "sonicSimilarity", "versions": []int{1}},            // getSonicSimilarTracks and findSonicPath, see similar.go (#273)
+	{"name": "tinysonicRadio", "versions": []int{1, 2}},          // startRadio and getRadioSongs: endless song sessions, see radio.go (#246); 2: type similar (#273)
 }
 
 // GetOpenSubsonicExtensions lists the extensions above. It deliberately needs no

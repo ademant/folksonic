@@ -621,6 +621,8 @@ func (s *State) routes() http.Handler {
 	register("getAlbumInfo2", s.GetAlbumInfo2)
 	register("getSimilarSongs", s.GetSimilarSongs)
 	register("getSimilarSongs2", s.GetSimilarSongs2)
+	register("getSonicSimilarTracks", s.GetSonicSimilarTracks)
+	register("findSonicPath", s.FindSonicPath)
 	register("getTopSongs", s.GetTopSongs)
 	register("getLyrics", s.GetLyrics)
 	register("getLyricsBySongId", s.GetLyricsBySongId)

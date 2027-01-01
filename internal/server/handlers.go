@@ -12,13 +12,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/tsirysndr/tinysonic/internal/analysis"
 	"github.com/tsirysndr/tinysonic/internal/cli"
+	"github.com/tsirysndr/tinysonic/internal/db"
 	"github.com/tsirysndr/tinysonic/internal/logging"
 	"github.com/tsirysndr/tinysonic/internal/models"
 	"github.com/tsirysndr/tinysonic/internal/scanner"
@@ -46,7 +49,7 @@ Supported endpoints
   System
     GET  /rest/ping             auth check
     GET  /rest/getUser          single-user response
-    GET  /rest/getMusicFolders  one folder
+    GET  /rest/getMusicFolders  the configured folders
     GET  /rest/getScanStatus    library scan progress
     GET  /rest/startScan        trigger a library rescan
     GET  /rest/tinysonicLibraryInfo  library totals and last change (vendor)
@@ -71,7 +74,7 @@ Supported endpoints
     GET  /rest/getRandomSongs   ?size=&fromYear=&toYear=&genre=
     GET  /rest/getStarred2      starred artists / albums / songs
     GET  /rest/getStarred       alias of getStarred2
-    GET  /rest/startRadio       ?type=random|starred|lessPlayed|similarTempo|tag (vendor, #246)
+    GET  /rest/startRadio       ?type=random|starred|lessPlayed|similar|similarTempo|tag (vendor, #246)
     GET  /rest/getRadioSongs    ?id=&count= (vendor, #246)
 
   Playback
@@ -216,10 +219,32 @@ func (st *State) songToChild(s models.Song, plays playStats) J {
 	return out
 }
 
+// replayGainLufs is the loudness that ReplayGain 2 levels to.
+const replayGainLufs = -18
+
+// measuredGain sets the track gain from the measured loudness when the file has no
+// tag for it (#285), and the peak unless a tag has that. The measurement is made on
+// decoded audio, which for Opus includes the output gain, so the gain comes on top
+// of it, like one from a tag.
+func measuredGain(s *models.Song) {
+	if s.TrackGain.Valid || !s.Loudness.Valid {
+		return
+	}
+	var l analysis.Loudness
+	if json.Unmarshal([]byte(s.Loudness.String), &l) != nil || l.IntegratedLufs == nil {
+		return
+	}
+	s.TrackGain = sql.NullFloat64{Float64: replayGainLufs - *l.IntegratedLufs, Valid: true}
+	if !s.TrackPeak.Valid && l.TruePeakDbtp != nil {
+		s.TrackPeak = sql.NullFloat64{Float64: math.Pow(10, *l.TruePeakDbtp/20), Valid: true}
+	}
+}
+
 // replayGain is the OpenSubsonic replayGain object with the known values
 // only, or nil when no gain is known. An Opus output gain of 0 alone is not
 // worth an object.
 func replayGain(s models.Song) J {
+	measuredGain(&s)
 	rg := J{}
 	for k, v := range map[string]sql.NullFloat64{
 		"trackGain": s.TrackGain, "albumGain": s.AlbumGain,
@@ -462,6 +487,15 @@ func (s *State) GetUser(w http.ResponseWriter, r *http.Request) {
 		}
 		u = other
 	}
+	folders, err := db.MusicFolders(r.Context(), s.Pool)
+	if err != nil {
+		s.dbFailed(w, "getUser", err)
+		return
+	}
+	folderIDs := make([]int64, 0, len(folders))
+	for _, f := range folders {
+		folderIDs = append(folderIDs, f.ID)
+	}
 	writeOK(w, J{
 		"user": J{
 			"username":          u.Username,
@@ -478,18 +512,7 @@ func (s *State) GetUser(w http.ResponseWriter, r *http.Request) {
 			"streamRole":        true,
 			"jukeboxRole":       false,
 			"shareRole":         false,
-			"folder":            []int{1},
-		},
-	})
-}
-
-func (s *State) GetMusicFolders(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuth(w, r) {
-		return
-	}
-	writeOK(w, J{
-		"musicFolders": J{
-			"musicFolder": []J{{"id": 1, "name": "Music"}},
+			"folder":            folderIDs,
 		},
 	})
 }
@@ -561,7 +584,7 @@ func (s *State) GetArtists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	artists, err := repoAlbumArtists(ctx, s.Pool)
+	artists, err := repoAlbumArtists(ctx, s.Pool, folderParam(r))
 	if err != nil {
 		logging.Errorf("getArtists: %v", err)
 		writeError(w, 0, "database error")
@@ -574,7 +597,7 @@ func (s *State) GetArtists(w http.ResponseWriter, r *http.Request) {
 	// The sort strips ignored articles, so it runs here on the small
 	// artist rows; album counts are read for the page only (#200).
 	sorted := pageSlice(sortArtistsForIndex(artists, s.ignoredArticles()), pageParams(r))
-	counts, err := repoAlbumCountsByArtist(ctx, s.Pool, indexedIDs(sorted))
+	counts, err := repoAlbumCountsByArtist(ctx, s.Pool, indexedIDs(sorted), folderParam(r))
 	if err != nil {
 		s.dbFailed(w, "GetArtists", err)
 		return
@@ -722,7 +745,7 @@ func (s *State) GetIndexes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	artists, err := repoAlbumArtists(ctx, s.Pool)
+	artists, err := repoAlbumArtists(ctx, s.Pool, folderParam(r))
 	if err != nil {
 		s.dbFailed(w, "GetIndexes", err)
 		return
@@ -734,7 +757,7 @@ func (s *State) GetIndexes(w http.ResponseWriter, r *http.Request) {
 	// The sort strips ignored articles, so it runs here on the small
 	// artist rows; album counts are read for the page only (#200).
 	sorted := pageSlice(sortArtistsForIndex(artists, s.ignoredArticles()), pageParams(r))
-	counts, err := repoAlbumCountsByArtist(ctx, s.Pool, indexedIDs(sorted))
+	counts, err := repoAlbumCountsByArtist(ctx, s.Pool, indexedIDs(sorted), folderParam(r))
 	if err != nil {
 		s.dbFailed(w, "GetIndexes", err)
 		return
@@ -760,8 +783,13 @@ func (s *State) GetMusicDirectory(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 
-	if id == "1" {
-		artists, err := repoAlbumArtists(ctx, s.Pool)
+	folders, err := db.MusicFolders(ctx, s.Pool)
+	if err != nil {
+		s.dbFailed(w, "GetMusicDirectory", err)
+		return
+	}
+	if i := slices.IndexFunc(folders, func(f db.MusicFolder) bool { return strconv.FormatInt(f.ID, 10) == id }); i >= 0 {
+		artists, err := repoAlbumArtists(ctx, s.Pool, &folderFilter{folders[i].ID})
 		if err != nil {
 			s.dbFailed(w, "GetMusicDirectory", err)
 			return
@@ -770,7 +798,7 @@ func (s *State) GetMusicDirectory(w http.ResponseWriter, r *http.Request) {
 		for _, a := range artists {
 			children = append(children, J{
 				"id":       a.ID,
-				"parent":   "1",
+				"parent":   id,
 				"isDir":    true,
 				"title":    a.Name,
 				"album":    a.Name,
@@ -785,8 +813,8 @@ func (s *State) GetMusicDirectory(w http.ResponseWriter, r *http.Request) {
 		children = pageSlice(children, pageParams(r))
 		writeOK(w, J{
 			"directory": J{
-				"id":    "1",
-				"name":  "Music",
+				"id":    id,
+				"name":  folders[i].Name,
 				"child": children,
 			},
 		})
@@ -909,13 +937,14 @@ func (s *State) GetSongsByGenre(w http.ResponseWriter, r *http.Request) {
 	}
 	count := clamp(countParam(r, "count", 10), 0, 500) // count=0 stays 0 (#190)
 	offset := max0(intParam(r, "offset", 0))
-	if total, err := repoCount(r.Context(), s.Pool, "SELECT COUNT(*) FROM song_genres WHERE genre = ?", genre); err == nil {
+	folder := folderParam(r)
+	if total, err := repoCount(r.Context(), s.Pool, "SELECT COUNT(*) FROM song_genres g JOIN songs s ON s.id = g.song_id WHERE g.genre = ?"+folder.songs("s"), genre); err == nil {
 		setTotal(w, total)
 	}
 	if headDone(w, r) {
 		return
 	}
-	songs, err := repoSongsByGenre(r.Context(), s.Pool, genre, count, offset)
+	songs, err := repoSongsByGenre(r.Context(), s.Pool, genre, count, offset, folder)
 	if err != nil {
 		s.dbFailed(w, "GetSongsByGenre", err)
 		return
@@ -943,13 +972,14 @@ func (s *State) GetRandomSongs(w http.ResponseWriter, r *http.Request) {
 	from := intParamPtr(r, "fromYear")
 	to := intParamPtr(r, "toYear")
 	genre := queryFirst(r, "genre")
-	if total, err := repoCountRandomSongs(r.Context(), s.Pool, from, to, genre); err == nil {
+	folder := folderParam(r)
+	if total, err := repoCountRandomSongs(r.Context(), s.Pool, from, to, genre, folder); err == nil {
 		setTotal(w, total)
 	}
 	if headDone(w, r) {
 		return
 	}
-	songs, err := repoRandomSongs(r.Context(), s.Pool, size, from, to, genre)
+	songs, err := repoRandomSongs(r.Context(), s.Pool, size, from, to, genre, folder)
 	if err != nil {
 		s.dbFailed(w, "GetRandomSongs", err)
 		return
@@ -983,17 +1013,18 @@ func (s *State) writeStarred(w http.ResponseWriter, r *http.Request, key string)
 		return
 	}
 	ctx := r.Context()
-	songs, err := repoStarredSongs(ctx, s.Pool, caller.ID)
+	folder := folderParam(r)
+	songs, err := repoStarredSongs(ctx, s.Pool, caller.ID, folder)
 	if err != nil {
 		s.dbFailed(w, "GetStarred2", err)
 		return
 	}
-	albums, err := repoStarredAlbums(ctx, s.Pool, caller.ID)
+	albums, err := repoStarredAlbums(ctx, s.Pool, caller.ID, folder)
 	if err != nil {
 		s.dbFailed(w, "GetStarred2", err)
 		return
 	}
-	artists, err := repoStarredArtists(ctx, s.Pool, caller.ID)
+	artists, err := repoStarredArtists(ctx, s.Pool, caller.ID, folder)
 	if err != nil {
 		s.dbFailed(w, "GetStarred2", err)
 		return
@@ -1345,17 +1376,18 @@ func (s *State) searchN(w http.ResponseWriter, r *http.Request, wrap string) {
 	albumOffset := offsetParam(r, "albumOffset")
 	songOffset := offsetParam(r, "songOffset")
 
-	na, err := repoCountSearch(ctx, s.Pool, "artists", term)
+	folder := folderParam(r)
+	na, err := repoCountSearch(ctx, s.Pool, "artists", term, folder)
 	if err != nil {
 		s.dbFailed(w, "searchN", err)
 		return
 	}
-	nb, err := repoCountSearch(ctx, s.Pool, "albums", term)
+	nb, err := repoCountSearch(ctx, s.Pool, "albums", term, folder)
 	if err != nil {
 		s.dbFailed(w, "searchN", err)
 		return
 	}
-	nc, err := repoCountSearch(ctx, s.Pool, "songs", term)
+	nc, err := repoCountSearch(ctx, s.Pool, "songs", term, folder)
 	if err != nil {
 		s.dbFailed(w, "searchN", err)
 		return
@@ -1365,17 +1397,17 @@ func (s *State) searchN(w http.ResponseWriter, r *http.Request, wrap string) {
 		return
 	}
 
-	artists, err := repoSearchArtists(ctx, s.Pool, term, artistLimit, artistOffset)
+	artists, err := repoSearchArtists(ctx, s.Pool, term, artistLimit, artistOffset, folder)
 	if err != nil {
 		s.dbFailed(w, "searchN", err)
 		return
 	}
-	albums, err := repoSearchAlbums(ctx, s.Pool, term, albumLimit, albumOffset)
+	albums, err := repoSearchAlbums(ctx, s.Pool, term, albumLimit, albumOffset, folder)
 	if err != nil {
 		s.dbFailed(w, "searchN", err)
 		return
 	}
-	songs, err := repoSearchSongs(ctx, s.Pool, term, songLimit, songOffset)
+	songs, err := repoSearchSongs(ctx, s.Pool, term, songLimit, songOffset, folder)
 	if err != nil {
 		s.dbFailed(w, "searchN", err)
 		return

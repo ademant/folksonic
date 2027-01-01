@@ -179,12 +179,14 @@ func TestRadioHoldsBackJustPlayedSongs(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := openRadio(user, radioRandom)
-	for i, sid := range append(nextSongs(t, s, id, 50), nextSongs(t, s, id, 30)...) {
+	// 80 songs were not heard. Among the last few of them, all may be on the album
+	// that just played; then a song heard lately is the better choice.
+	for i, sid := range append(nextSongs(t, s, id, 50), nextSongs(t, s, id, 10)...) {
 		if n := songNo(t, sid); n < 15 || n >= 95 {
 			t.Fatalf("song %d of the radio, %s, was just heard", i, sid)
 		}
 	}
-	if got := nextSongs(t, s, id, 20); len(got) != 20 {
+	if got := nextSongs(t, s, id, 40); len(got) != 40 {
 		t.Fatalf("the held back songs are not played at the end: %d", len(got))
 	}
 }

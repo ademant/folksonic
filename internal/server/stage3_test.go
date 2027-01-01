@@ -231,10 +231,10 @@ func TestDeviceUserCodeIsHashedAndURIAbsolute(t *testing.T) {
 // repoCountSearch takes only known table names (#188).
 func TestRepoCountSearchTables(t *testing.T) {
 	s := newTestState(t)
-	if _, err := repoCountSearch(context.Background(), s.Pool, "users", ""); err == nil {
+	if _, err := repoCountSearch(context.Background(), s.Pool, "users", "", nil); err == nil {
 		t.Fatal("counted an arbitrary table")
 	}
-	if _, err := repoCountSearch(context.Background(), s.Pool, "songs", ""); err != nil {
+	if _, err := repoCountSearch(context.Background(), s.Pool, "songs", "", nil); err != nil {
 		t.Fatal(err)
 	}
 }

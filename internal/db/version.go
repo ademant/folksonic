@@ -49,6 +49,9 @@ var migrations = []migration{
 	{"cover and lyrics files beside songs", migrateSidecars},
 	{"look for videos among the songs", migrateVideos},
 	{"several artists and genres per song, albums without the year", migrateAlbums},
+	{"Latin spellings for the search", migrateSearchLatin},
+	{"music folders with stable IDs", migrateMusicFolders},
+	{"version of analysis results, gain from the measured loudness", migrateResultVersion},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio
@@ -466,5 +469,17 @@ func migrateSkipEvents(tx *sql.Tx) error {
 		skipped_ms INTEGER NOT NULL,
 		PRIMARY KEY (user_id, song_id, skipped_ms)
 	)`)
+	return err
+}
+
+// migrateResultVersion (#276) gives the results so far version 1, so that nothing
+// is calculated again. Songs without a gain tag now get one from their loudness
+// (#285), which clients learn from the change feed.
+func migrateResultVersion(tx *sql.Tx) error {
+	if err := addColumn(tx, "analysis", "result_version INTEGER NOT NULL DEFAULT 1"); err != nil {
+		return err
+	}
+	_, err := tx.Exec("UPDATE songs SET updated_ms = " + nowMsSQL + `
+		WHERE rg_track_gain IS NULL AND id IN (SELECT song_id FROM song_values WHERE name = 'loudness')`)
 	return err
 }

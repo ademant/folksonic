@@ -29,6 +29,7 @@ func pagingFixture(t *testing.T) *State {
 			t.Fatal(err)
 		}
 	}
+	syncFolders(t, s, "/m=Music")
 	return s
 }
 
