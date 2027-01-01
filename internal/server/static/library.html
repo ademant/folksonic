@@ -30,6 +30,12 @@
     <p>A rescan reads new and changed files and removes deleted ones. Changes are also picked up automatically while the server runs.</p>
     <button id="scan">Rescan music folders</button>
     <p id="scanState" hidden></p>
+    <div id="blocked" hidden>
+      <p class="warn">Missing songs were kept, because so many at once usually means that a disk is not mounted:</p>
+      <ul id="blockedList"></ul>
+      <p>If the disk is missing, make it available and rescan. If you deleted the files on purpose, remove their songs here. Their stars, playlist entries and analysis go with them.</p>
+      <button id="confirmRemovals" class="danger">Remove the missing songs</button>
+    </div>
   </section>
 
   <section aria-labelledby="h-bpm">

@@ -88,6 +88,13 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	if args.ConfirmRemovals {
+		if args.NoScan {
+			logging.Warnf("--confirm-removals has no effect with --no-scan")
+		} else {
+			progress.ConfirmRemovals()
+		}
+	}
 	if !args.NoScan {
 		go func() {
 			logging.Infof("starting library scan of %s", strings.Join(cfg.MusicDirs, ", "))

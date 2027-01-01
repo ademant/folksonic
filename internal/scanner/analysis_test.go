@@ -137,6 +137,7 @@ func TestScanKeepsAnalysisOfUnchangedAudio(t *testing.T) {
 	if err := os.Remove(f); err != nil {
 		t.Fatal(err)
 	}
+	p.ConfirmRemovals() // the folder's only song (#270)
 	scan()
 	var n int
 	if err := pool.QueryRow("SELECT (SELECT COUNT(*) FROM analysis) + (SELECT COUNT(*) FROM song_values)").Scan(&n); err != nil || n != 0 {

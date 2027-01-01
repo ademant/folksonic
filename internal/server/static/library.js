@@ -52,6 +52,15 @@
     $("scanState").hidden = !scanning;
     if (scanning) $("scanState").textContent = "Scanning… " + num(st.scan.count) + " files read";
 
+    var blocked = (st.scan && st.scan.blockedRemovals) || [];
+    $("blocked").hidden = scanning || blocked.length === 0;
+    $("blockedList").replaceChildren.apply($("blockedList"), blocked.map(function (b) {
+      var li = document.createElement("li");
+      li.textContent = b.folder + ": " + num(b.missing) + " of " + num(b.known) + " songs are missing";
+      return li;
+    }));
+    $("confirmRemovals").disabled = busy;
+
     var ff = st.ffmpeg || {};
     $("ffmpegWarn").hidden = !!ff.available;
     if (!ff.available) $("ffmpegWarn").textContent = "BPM calculation is unavailable: " + (ff.reason || "ffmpeg not found") + ".";
@@ -142,6 +151,10 @@
 
   $("scan").addEventListener("click", function () {
     act(function () { return api("POST", "library/scan"); }, "Rescan started.");
+  });
+  $("confirmRemovals").addEventListener("click", function () {
+    if (!confirm("Remove the missing songs from the library? Their stars, playlist entries and analysis are deleted for every user. This cannot be undone.")) return;
+    act(function () { return api("POST", "library/scan", { confirmRemovals: true }); }, "Rescan started; missing songs are removed.");
   });
   $("bpmMissingBtn").addEventListener("click", function () {
     act(function () { return api("POST", "library/bpm", { mode: "missing" }); }, "Calculating missing BPM.");

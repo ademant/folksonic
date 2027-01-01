@@ -48,7 +48,7 @@ make no Last.fm or other external lookups.
 - `tokenInfo` (the apiKeyAuthentication extension: the username of the key that signed the request; error 44 without a valid key)
 - `getUser`
 - `getMusicFolders`
-- `getScanStatus` (also reports watchFailures, directories not watched, and scanFailures, files the scanner could not read, #219)
+- `getScanStatus` (also reports watchFailures, directories not watched, and scanFailures, files the scanner could not read, #219, and missingSongsKept, songs kept although their files are missing, #270)
 - `startScan` (librarians only)
 - `getOpenSubsonicExtensions` (no sign-in required)
 

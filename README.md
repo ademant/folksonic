@@ -260,7 +260,7 @@ unknown user error 70.
 ## CLI
 
 ```
-tinysonic [--config FILE] [--no-scan] [--no-watch] [--log-level LEVEL]
+tinysonic [--config FILE] [--no-scan] [--no-watch] [--confirm-removals] [--log-level LEVEL]
                                                       run the server
 
 tinysonic config get|set|add|remove|check [-c FILE] KEY [VALUE]
@@ -349,6 +349,27 @@ Trigger a rescan from a running server with the standard Subsonic endpoint:
 GET /rest/startScan.view?u=…&t=…&s=…
 GET /rest/getScanStatus.view?u=…&t=…&s=…
 ```
+
+### Missing and deleted files
+
+Removing a song from the library deletes its stars, playlist entries and
+analysis, so tinysonic is careful about it:
+
+- **Large removals need a confirmation** (#270). When none of a music folder's
+  songs are found, or more than half of them (and at least 20) are missing, a
+  scan keeps them all and logs an error: the disk is probably not mounted.
+  Other music folders are not affected. `getScanStatus` then reports the number
+  as `missingSongsKept`. If the files were deleted on purpose, a librarian
+  confirms it on the library page (or with `POST /api/library/scan` and
+  `{"confirmRemovals": true}`), or the server is started once with
+  `--confirm-removals`. Either counts for one scan. Deleting the only song of a
+  folder needs the confirmation too.
+- **The watcher waits 10 seconds** before it removes a deleted or renamed file,
+  and looks again (#260). A program that saves by moving the old file away and
+  writing a new one therefore keeps the song's stars and playlist entries.
+
+A music folder that was unmounted and mounted again is not watched until the
+server restarts; a rescan picks up its changes.
 
 ## Supported endpoints
 
@@ -1348,7 +1369,7 @@ The JSON endpoints below are described in [`docs/openapi.yaml`](docs/openapi.yam
 | POST | `/api/oidc/exchange` | one-time code | Trade the code for a session `token` (web) or a device `apiKey` (app) |
 | GET | `/library` | page | Library page for librarians: statistics, rescan, BPM calculation |
 | GET | `/api/library/stats` | session | Totals, BPM coverage (tag / calculated / missing), last scan, running scan or job, ffmpeg availability, analysis assignments and tool availability |
-| POST | `/api/library/scan` | session | Rescan the music folders (409 while a scan or job runs) |
+| POST | `/api/library/scan` | session | Rescan the music folders, optionally with `{"confirmRemovals": true}` to [remove many missing songs](#missing-and-deleted-files) (409 while a scan or job runs) |
 | POST | `/api/library/bpm` | session | Start BPM calculation with the tool assigned to `bpm`, body `{"mode": "missing"}` or `{"mode": "all"}` (all also recalculates; 503 when the tool is not available) |
 | POST | `/api/library/analysis` | session | Recalculate analysis, body `{"ids": ["so-…"]}` or `{"all": true}`, optionally `"features": ["key"]` (409 while a scan or job runs; 503 when a tool is not available) |
 | GET | `/api/library/analysis/failed` | session | Tracks whose last analysis failed, with tool and error; `?limit=` up to 1000 (default 200). Retry with the POST above |

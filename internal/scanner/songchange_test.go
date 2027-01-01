@@ -19,6 +19,10 @@ func TestScanReportsSongChanges(t *testing.T) {
 	if err := os.WriteFile(song, fakeAudio("audio"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A second song, so removing the first does not empty the folder (#270).
+	if err := os.WriteFile(filepath.Join(music, "other.mp3"), fakeAudio("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	pool, err := db.Init(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +36,7 @@ func TestScanReportsSongChanges(t *testing.T) {
 	if _, err := Scan(pool, []string{music}, covers, nil, &p); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got, []string{id}) {
+	if !slices.Equal(got, []string{id, SongID(filepath.Join(music, "other.mp3"))}) {
 		t.Fatalf("insert reported %v, want [%s]", got, id)
 	}
 	got = nil
@@ -61,8 +65,8 @@ func TestScanReportsSongChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = nil
-	if err := deletePrefix(pool, music, &p); err != nil {
-		t.Fatal(err)
+	if n := removeSongs(pool, []string{song}, &p); n != 1 {
+		t.Fatalf("removed %d songs, want 1", n)
 	}
 	if removed, err := DeletePath(pool, song); err != nil || removed != "" {
 		t.Fatalf("second delete: %q %v", removed, err)

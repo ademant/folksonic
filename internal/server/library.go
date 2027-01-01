@@ -355,7 +355,8 @@ func (s *State) APILibraryStats(w http.ResponseWriter, r *http.Request) {
 	}
 	scan := J{"running": false}
 	if s.Progress != nil {
-		scan = J{"running": s.Progress.Running(), "count": s.Progress.Count()}
+		scan = J{"running": s.Progress.Running(), "count": s.Progress.Count(),
+			"blockedRemovals": s.Progress.BlockedRemovals()}
 	}
 	writeJSON(w, http.StatusOK, J{
 		"artists": artists, "albums": albums, "songs": songs, "duration": durMs / 1000,
@@ -369,9 +370,17 @@ func (s *State) APILibraryStats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// APILibraryScan starts a rescan of the music folders.
+// APILibraryScan starts a rescan of the music folders. An optional body
+// {"confirmRemovals": true} lets this one scan remove missing songs even when
+// a large part of a folder is missing (#270).
 func (s *State) APILibraryScan(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireLibrarian(w, r); !ok {
+		return
+	}
+	var body struct {
+		ConfirmRemovals bool `json:"confirmRemovals"`
+	}
+	if r.ContentLength != 0 && !decodeBody(w, r, &body) {
 		return
 	}
 	s.jobs.mu.Lock()
@@ -380,6 +389,9 @@ func (s *State) APILibraryScan(w http.ResponseWriter, r *http.Request) {
 	if busy {
 		writeAPIErrorCode(w, http.StatusConflict, codeJobRunning, errBusy.Error())
 		return
+	}
+	if body.ConfirmRemovals {
+		s.Progress.ConfirmRemovals()
 	}
 	go func() {
 		if _, err := scanner.Scan(s.Pool, s.MusicDirs, s.CoversDir, s.SongTags, s.Progress); err != nil {
