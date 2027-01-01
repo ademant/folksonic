@@ -32,6 +32,8 @@ func (s *State) GetOpenSubsonicExtensions(w http.ResponseWriter, r *http.Request
 	list = append(list, J{"name": "tinysonicUserBpmPattern", "versions": []int{1, 2}}) // 2 adds stepsPerBeat, half-beat taps (#230)
 	// Vendor extension: tinysonicSkip reports a skip; songs carry tinysonicSkipCount (#250).
 	list = append(list, J{"name": "tinysonicSkip", "versions": []int{1}})
+	// Vendor extension: scrobble takes tinysonicListened and tinysonicSource, see plays.go (#279).
+	list = append(list, J{"name": "tinysonicPlayDetails", "versions": []int{1}})
 	if s.transcodeEnabled {
 		// stream takes timeOffset and serves transcodes, see transcode.go (#245).
 		list = append(list, J{"name": "transcodeOffset", "versions": []int{1}})

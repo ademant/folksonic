@@ -1227,25 +1227,34 @@ func (s *State) Scrobble(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// Check every song before counting any, so a bad id records nothing.
-	for _, id := range ids {
+	listened, sources, client := queryAll(r, "tinysonicListened"), queryAll(r, "tinysonicSource"), playClient(r)
+	plays := make([]play, 0, len(ids))
+	for i, id := range ids {
 		song, err := repoFindSong(ctx, s.Pool, id)
 		if err != nil {
 			s.dbFailed(w, "scrobble", err)
 			return
 		}
 		if song == nil {
-			writeError(w, 70, "Song not found")
-			return
+			// Plays queued offline may include songs removed meanwhile; they
+			// must not keep the others from being counted (#280).
+			logging.Infof("scrobble: unknown song %q is not counted", id)
+			continue
 		}
-	}
-	for i, id := range ids {
 		// The retry key is the time as sent, so a retry dedupes even when
 		// the stored time is clamped (#185).
-		if err := repoRecordPlay(ctx, s.Pool, caller.ID, id, playedMs[i], clampPlayTime(playedMs[i], now), now); err != nil {
-			s.dbFailed(w, "scrobble", err)
-			return
-		}
+		plays = append(plays, play{
+			songID: id, sentMs: playedMs[i], playedMs: clampPlayTime(playedMs[i], now), client: client,
+			listenedMs: playListened(listened, i), source: playSource(sources, i),
+		})
+	}
+	if len(plays) == 0 {
+		writeError(w, 70, "Song not found")
+		return
+	}
+	if err := repoRecordPlays(ctx, s.Pool, caller.ID, plays); err != nil {
+		s.dbFailed(w, "scrobble", err)
+		return
 	}
 	writeOK(w, J{})
 }

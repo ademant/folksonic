@@ -353,11 +353,12 @@ func (s *State) radioPick(ctx context.Context, userID int64, candidates []models
 	for _, sg := range candidates {
 		ids = append(ids, sg.ID)
 	}
-	plays, err := s.playsFor(ctx, userID, candidates)
+	since := now.Add(-skipWindow).UnixMilli()
+	plays, err := repoWindowPlayTotals(ctx, s.Pool, userID, ids, since)
 	if err != nil {
 		return nil, err
 	}
-	skips, err := repoWindowSkipTotals(ctx, s.Pool, userID, ids, now.Add(-skipWindow).UnixMilli())
+	skips, err := repoWindowSkipTotals(ctx, s.Pool, userID, ids, since)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +368,7 @@ func (s *State) radioPick(ctx context.Context, userID int64, candidates []models
 	}
 	keys := make([]keyed, 0, len(candidates))
 	for _, sg := range candidates {
-		w := skipWeight(skips[sg.ID], plays[sg.ID].Count)
+		w := skipWeight(skips[sg.ID], plays[sg.ID])
 		u := mrand.Float64()
 		if u == 0 {
 			u = math.SmallestNonzeroFloat64
@@ -384,25 +385,5 @@ func (s *State) radioPick(ctx context.Context, userID int64, candidates []models
 
 // repoWindowSkipTotals counts the skips of ids for one user since sinceMs.
 func repoWindowSkipTotals(ctx context.Context, db *sql.DB, userID int64, ids []any, sinceMs int64) (map[string]int64, error) {
-	out := map[string]int64{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	args := append([]any{userID, sinceMs}, ids...)
-	rows, err := db.QueryContext(ctx,
-		"SELECT song_id, COUNT(*) FROM skip_events "+
-			"WHERE user_id = ? AND skipped_ms >= ? AND song_id IN ("+placeholders(len(ids))+") GROUP BY song_id", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var n int64
-		if err := rows.Scan(&id, &n); err != nil {
-			return nil, err
-		}
-		out[id] = n
-	}
-	return out, rows.Err()
+	return repoCountBySong(ctx, db, "skip_events", "skipped_ms", userID, ids, sinceMs)
 }

@@ -77,7 +77,7 @@ make no Last.fm or other external lookups.
 **Playback**
 - `stream`, `download`
 - `getCoverArt`
-- `scrobble` (counts plays for the caller; `submission=false` is accepted and not counted)
+- `scrobble` (counts plays for the caller; `submission=false` is accepted and not counted; songs that left the library are skipped, #280)
 - `getNowPlaying` (the caller's own players only, see *Deviations*)
 - `updateNowPlaying` (not in the OpenSubsonic list checked; kept as registered)
 
@@ -206,6 +206,7 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 | `tinysonicUserBpmPattern` v1, v2 | `setUserBpm` takes the optional tap pattern (`beatsPerBar`, `tapped`, `positions`, `positionDeviations`) and songs carry it as `userBpmPattern`. Version 2 adds `stepsPerBeat` (1 or 2), so `tapped` can name half beats (#230). |
 | `tinysonicStreamUrl` v1 | `GET /api/stream-url?id=` (session or device grant) returns a signed `/rest/stream.view` link for one song, valid 2 hours. Accepted only on `stream` and `download`. |
 | `tinysonicRadio` v1 | `startRadio` and `getRadioSongs`: endless radio sessions that do not repeat a song until the pool is used up, and draw songs with recent skips less often. See *Vendor extensions* above for the types (#246). |
-| `tinysonicSkip` v1 | Endpoint `tinysonicSkip?id=&time=`: records that the caller skipped a song (`time` in ms, optional, as `scrobble` takes it). The client sends it in playlist mode only and decides what counts as a skip. A skip changes no play count. Songs carry the caller's `tinysonicSkipCount`. Endless selection (#246) weights songs by their recent skip rate (90 days, all-time plays). |
+| `tinysonicSkip` v1 | Endpoint `tinysonicSkip?id=&time=`: records that the caller skipped a song (`time` in ms, optional, as `scrobble` takes it). The client sends it in playlist mode only and decides what counts as a skip. A skip changes no play count. Songs carry the caller's `tinysonicSkipCount`. Endless selection (#246) weights songs by their recent skip rate (skips and plays of the last 90 days). |
+| `tinysonicPlayDetails` v1 | `scrobble` takes `tinysonicListened` (ms the song was played, one per `id`) and `tinysonicSource` (`radio`, `playlist`, `album`, `artist`, `search`, `random` or `other`; one for all songs, or one per `id`). Both are optional and stored with the play; a missing or invalid value means unknown (#279). |
 | `transcodeOffset` v1 | `stream` takes `timeOffset` (seconds), with `format` (`opus` or `mp3`) and `maxBitRate` (kbps, 32–320) to serve an ffmpeg transcode, e.g. to seek in a track that is still arriving. Advertised only when `[transcoding]` is enabled. Transcodes have no length and no byte ranges; the song's metadata still describes the original. |
 | `tinysonicDeviceGrant` v1 | Our apps sign in with a short code (RFC 8628) and get DPoP-bound tokens: `/api/device/authorize`, `approve`, `token`, `refresh`, `revoke`. The access token is sent as `Authorization: DPoP` with a proof from the same key, valid 15 minutes, for `/rest/*` and `/api/*`. Subsonic clients do not use it. |

@@ -3,16 +3,14 @@ package server
 import (
 	"context"
 	"database/sql"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tsirysndr/tinysonic/internal/models"
 )
-
-// playKeyRetention is how long a (user, song, time) key of a recorded play is
-// kept, which is the window in which a client may retry a submission. Keys
-// older than this are pruned at startup and on every scrobble. Only the
-// counts in play_counts are kept beyond it.
-const playKeyRetention = 24 * time.Hour
 
 // A scrobble time more than playFutureSkew ahead is stored as now; one older
 // than playMaxAge as now − playMaxAge (#185). Plays queued offline keep their
@@ -147,54 +145,122 @@ func repoPlayCounts(ctx context.Context, db *sql.DB, userID int64, ids []any) (p
 	return out, bpms.Err()
 }
 
-// repoRecordPlay counts one play of songID for userID at playedMs. keyMs is
-// the time the client sent, the retry key: a play whose key is already
-// recorded (a retry) is not counted again. The key and the count change in
-// one transaction, and the expired keys are pruned in it too.
-func repoRecordPlay(ctx context.Context, db *sql.DB, userID int64, songID string, keyMs, playedMs, nowMs int64) error {
+// play is one play of a scrobble request.
+type play struct {
+	songID string
+	// sentMs is the time as the client sent it, the key that recognises a
+	// repeated submission; playedMs is the same time within bounds (#185).
+	sentMs, playedMs int64
+	client           string
+	// listenedMs and source are optional details, null when not given (#279).
+	listenedMs sql.NullInt64
+	source     sql.NullString
+}
+
+// repoRecordPlays counts plays for userID in one transaction, so an error
+// leaves none of them counted (#280). Each play gets a row in the history. A
+// play whose row already exists is a retry and is not counted again; one whose
+// song has just left the library is not counted either.
+func repoRecordPlays(ctx context.Context, db *sql.DB, userID int64, plays []play) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := pruneKeys(ctx, tx, nowMs); err != nil {
-		return err
-	}
-	res, err := tx.ExecContext(ctx,
-		"INSERT INTO play_keys (user_id, song_id, played_ms, seen_ms) VALUES (?, ?, ?, ?) "+
-			"ON CONFLICT(user_id, song_id, played_ms) DO NOTHING",
-		userID, songID, keyMs, nowMs)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		_, err = tx.ExecContext(ctx,
+	for _, p := range plays {
+		res, err := tx.ExecContext(ctx,
+			"INSERT INTO play_history (user_id, song_id, sent_ms, played_ms, client, title, artist, album, genre, duration_ms, listened_ms, source) "+
+				"SELECT ?, id, ?, ?, ?, title, artist, album, genre, duration_ms, ?, ? FROM songs WHERE id = ? "+
+				"ON CONFLICT(user_id, song_id, sent_ms) DO NOTHING",
+			userID, p.sentMs, p.playedMs, p.client, p.listenedMs, p.source, p.songID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
 			"INSERT INTO play_counts (user_id, song_id, play_count, last_played_ms) VALUES (?, ?, 1, ?) "+
 				"ON CONFLICT(user_id, song_id) DO UPDATE SET "+
 				"play_count = play_count + 1, last_played_ms = MAX(last_played_ms, excluded.last_played_ms)",
-			userID, songID, playedMs)
-		if err != nil {
+			userID, p.songID, p.playedMs); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// PrunePlayKeys drops the retry keys older than playKeyRetention. It runs at
-// startup, so keys do not pile up while no client scrobbles.
-func PrunePlayKeys(ctx context.Context, db *sql.DB) error {
-	return pruneKeys(ctx, db, time.Now().UnixMilli())
+// repoWindowPlayTotals counts the plays of ids for one user since sinceMs.
+func repoWindowPlayTotals(ctx context.Context, db *sql.DB, userID int64, ids []any, sinceMs int64) (map[string]int64, error) {
+	return repoCountBySong(ctx, db, "play_history", "played_ms", userID, ids, sinceMs)
 }
 
-// pruneKeys works on a database or a transaction.
-func pruneKeys(ctx context.Context, ex interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, nowMs int64) error {
-	_, err := ex.ExecContext(ctx, "DELETE FROM play_keys WHERE seen_ms < ?",
-		nowMs-playKeyRetention.Milliseconds())
-	return err
+// repoCountBySong counts one user's rows per song in table since sinceMs.
+// table and timeCol are fixed names from this package, never input.
+func repoCountBySong(ctx context.Context, db *sql.DB, table, timeCol string, userID int64, ids []any, sinceMs int64) (map[string]int64, error) {
+	out := map[string]int64{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := append([]any{userID, sinceMs}, ids...)
+	rows, err := db.QueryContext(ctx,
+		"SELECT song_id, COUNT(*) FROM "+table+
+			" WHERE user_id = ? AND "+timeCol+" >= ? AND song_id IN ("+placeholders(len(ids))+") GROUP BY song_id", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// playSources are the values of tinysonicSource: where a play was started.
+var playSources = []string{"radio", "playlist", "album", "artist", "search", "random", "other"}
+
+// maxListenedMs bounds a reported listening time. It may exceed the song's
+// length, for example after jumping back.
+const maxListenedMs = 24 * 60 * 60 * 1000
+
+// playListened reads the i-th tinysonicListened value in ms. Anything that is
+// no positive number means unknown, and never makes the scrobble fail.
+func playListened(values []string, i int) sql.NullInt64 {
+	if i >= len(values) {
+		return sql.NullInt64{}
+	}
+	n, err := strconv.ParseInt(values[i], 10, 64)
+	if err != nil || n <= 0 {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: min(n, maxListenedMs), Valid: true}
+}
+
+// playSource reads the source of the i-th play: a single tinysonicSource
+// applies to all of them. An unknown value is stored as unknown.
+func playSource(values []string, i int) sql.NullString {
+	if len(values) == 1 {
+		i = 0
+	}
+	if i >= len(values) || !slices.Contains(playSources, values[i]) {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: values[i], Valid: true}
+}
+
+// maxClientName bounds the client name stored with a play, in characters.
+const maxClientName = 64
+
+func playClient(r *http.Request) string {
+	c := []rune(strings.ToValidUTF8(queryFirst(r, "c"), ""))
+	return string(c[:min(len(c), maxClientName)])
 }
