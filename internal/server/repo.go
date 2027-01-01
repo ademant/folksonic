@@ -263,21 +263,21 @@ func queryManySongs(ctx context.Context, db *sql.DB, q string, args ...any) ([]m
 
 // ── FTS search ───────────────────────────────────────────────────────────────
 
-// fts5Match converts user input into an FTS5 MATCH expression: each
-// whitespace-separated token becomes a quoted prefix term, ANDed together.
-// Returns "" if no usable tokens remain.
+// fts5Match converts user input into an FTS5 MATCH expression: each word
+// becomes a quoted prefix term, ANDed together. Words end where the index's
+// unicode61 tokenizer ends them, at every character that is no letter, number
+// or combining mark, so "AC/DC" finds what is indexed as "ac" and "dc" (#261).
+// Nothing but those characters reaches the expression, which keeps FTS5
+// operators in the input harmless. Returns "" if no word remains.
 func fts5Match(term string) string {
-	parts := strings.Fields(term)
-	var clean []string
-	for _, w := range parts {
-		var b strings.Builder
-		for _, r := range w {
-			if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
-				b.WriteRune(r)
-			}
-		}
-		if b.Len() > 0 {
-			clean = append(clean, `"`+b.String()+`"*`)
+	words := strings.FieldsFunc(term, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
+	})
+	clean := make([]string, 0, len(words))
+	for _, w := range words {
+		// A combining mark on its own is no word to the tokenizer.
+		if strings.ContainsFunc(w, func(r rune) bool { return !unicode.IsMark(r) }) {
+			clean = append(clean, `"`+w+`"*`)
 		}
 	}
 	return strings.Join(clean, " ")

@@ -29,7 +29,7 @@ type Info struct {
 // Probe returns duration + bitrate for the audio file at path.
 //
 // suffix is the lowercased file extension (without dot). For formats we can't
-// decode in pure Go (wma, ape, wv, mpc), zeroes are returned.
+// read in pure Go (ape, mpc), zeroes are returned.
 func Probe(path string, suffix string, filesize int64) Info {
 	if suffix == "" {
 		suffix = strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
@@ -48,12 +48,20 @@ func Probe(path string, suffix string, filesize int64) Info {
 		dur = probeFLAC(f)
 	case "ogg", "opus":
 		dur = probeOgg(f)
-	case "m4a", "mp4", "aac", "alac":
+	case "m4a", "mp4", "alac":
 		dur = probeMP4(f)
+	case "aac":
+		dur = probeAAC(f)
+	case "aiff", "aif":
+		dur = probeAIFF(f)
+	case "wv":
+		dur = probeWavPack(f)
+	case "wma":
+		dur = probeASF(f)
 	case "wav":
 		dur = probeWAV(f)
 	default:
-		// aiff, wv, mpc, ape, wma — no pure-Go decoder wired up.
+		// mpc, ape: no reader.
 	}
 	if dur <= 0 || filesize <= 0 {
 		return Info{DurationMs: dur}

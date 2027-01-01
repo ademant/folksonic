@@ -437,22 +437,23 @@ func processFile(pool *sql.DB, roots []string, path, coversDir string, songTags 
 		   -- A BPM from an assigned analysis tool (bpm_source is the tool's
 		   -- name) is kept while the audio is unchanged (?33 is 1 when it
 		   -- changed); the tool runs again otherwise. Apart from that a BPM tag
-		   -- always wins. A calculated BPM survives a re-read while the audio
-		   -- length is unchanged (tag edits, forced re-reads), and is cleared
-		   -- when the recording changed.
+		   -- always wins. A calculated BPM survives a re-read while the audio or
+		   -- at least its length is unchanged (tag edits, forced re-reads, also
+		   -- one that corrects the length, #274), and is cleared when the
+		   -- recording changed.
 		   bpm = CASE WHEN ?33 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
 		              WHEN excluded.bpm IS NOT NULL THEN excluded.bpm
-		              WHEN songs.bpm_source = 'calc' AND songs.duration_ms = excluded.duration_ms THEN songs.bpm END,
+		              WHEN songs.bpm_source = 'calc' AND (?33 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
 		   bpm_source = CASE WHEN ?33 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
 		              WHEN excluded.bpm IS NOT NULL THEN 'tag'
-		              WHEN songs.bpm_source = 'calc' AND songs.duration_ms = excluded.duration_ms THEN 'calc' END,
+		              WHEN songs.bpm_source = 'calc' AND (?33 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
 		   bpm_confidence = CASE WHEN ?33 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
 		              WHEN excluded.bpm IS NULL AND songs.bpm_source = 'calc'
-		              AND songs.duration_ms = excluded.duration_ms THEN songs.bpm_confidence END,
+		              AND (?33 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
 		   bpm_at = CASE WHEN ?33 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
 		              WHEN excluded.bpm IS NOT NULL THEN
 		                   CASE WHEN songs.bpm_source = 'tag' AND songs.bpm = excluded.bpm THEN songs.bpm_at ELSE excluded.bpm_at END
-		              WHEN songs.bpm_source = 'calc' AND songs.duration_ms = excluded.duration_ms THEN songs.bpm_at END`,
+		              WHEN songs.bpm_source = 'calc' AND (?33 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
 		songID, path, ex.Title, ex.Artist, artistID, ex.Album, albumID,
 		ex.Genre, ex.Track, ex.Disc, yearOpt, ex.DurationMs, ex.Bitrate,
 		filesize, ex.Suffix, ex.ContentType, ex.CoverFilename, mtime, ex.TrackMBID, ex.Tags,

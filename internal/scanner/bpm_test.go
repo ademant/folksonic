@@ -99,3 +99,17 @@ func TestScanBPMSources(t *testing.T) {
 		t.Fatalf("tag removed but values kept: %+v", r)
 	}
 }
+
+// A re-read that only corrects the length, as after a better duration reader
+// (#274), keeps a calculated BPM: the file did not change.
+func TestCalculatedBPMSurvivesCorrectedDuration(t *testing.T) {
+	pool, music := testPool(t), t.TempDir()
+	writeAudio(t, filepath.Join(music, "a.mp3"))
+	var p Progress
+	mustScan(t, pool, &p, music)
+	mustExec(t, pool, "UPDATE songs SET bpm = 120, bpm_source = 'calc', duration_ms = 999, mtime = 0")
+	mustScan(t, pool, &p, music)
+	if n := count(t, pool, "SELECT COUNT(*) FROM songs WHERE bpm = 120 AND bpm_source = 'calc' AND duration_ms <> 999"); n != 1 {
+		t.Fatal("the calculated BPM was dropped, or the length was not read again")
+	}
+}
