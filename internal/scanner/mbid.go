@@ -8,13 +8,13 @@ import (
 	"github.com/dhowden/tag"
 )
 
-// mbidKind names one of the three MusicBrainz IDs a file can carry.
+// mbidKind names one of the MusicBrainz IDs of a song that are single; those of
+// its artists are read by readTagValues.
 type mbidKind int
 
 const (
-	trackMBID  mbidKind = iota // recording
-	albumMBID                  // release
-	artistMBID                 // artist
+	trackMBID mbidKind = iota // recording
+	albumMBID                 // release
 )
 
 // mbidNames gives the name each format uses for an ID, as MusicBrainz Picard
@@ -22,9 +22,8 @@ const (
 // key; ID3 (MP3) and MP4 use a user-defined text field or freeform atom with the
 // description below.
 var mbidNames = map[mbidKind]struct{ vorbis, description string }{
-	trackMBID:  {"MUSICBRAINZ_TRACKID", "MusicBrainz Track Id"},
-	albumMBID:  {"MUSICBRAINZ_ALBUMID", "MusicBrainz Album Id"},
-	artistMBID: {"MUSICBRAINZ_ARTISTID", "MusicBrainz Artist Id"},
+	trackMBID: {"MUSICBRAINZ_TRACKID", "MusicBrainz Track Id"},
+	albumMBID: {"MUSICBRAINZ_ALBUMID", "MusicBrainz Album Id"},
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)

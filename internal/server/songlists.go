@@ -77,17 +77,13 @@ func (s *State) similarSongs(w http.ResponseWriter, r *http.Request, wrap string
 	songs := []models.Song{}
 	if seed.BPM.Valid {
 		bpm := seed.BPM.Float64
-		genre := ""
-		if seed.Genre.Valid {
-			genre = seed.Genre.String
-		}
 		songs, err = queryManySongs(ctx, s.Pool,
 			"SELECT "+songCols+" FROM songs s WHERE s.bpm IS NOT NULL AND s.id <> ? "+
 				"AND s.bpm BETWEEN ? AND ? "+
-				// Nearest tempo first; among equal tempos a song of the seed's genre first.
+				// Nearest tempo first; among equal tempos a song with a genre of the seed first.
 				"ORDER BY ABS(s.bpm - ?) ASC, "+
-				"CASE WHEN ? <> '' AND s.genre = ? COLLATE NOCASE THEN 0 ELSE 1 END, s.id LIMIT ?",
-			id, bpm*(1-similarTempoWindow), bpm*(1+similarTempoWindow), bpm, genre, genre, count)
+				"s.id NOT IN (SELECT o.song_id FROM song_genres g JOIN song_genres o ON o.genre = g.genre WHERE g.song_id = ?), s.id LIMIT ?",
+			id, bpm*(1-similarTempoWindow), bpm*(1+similarTempoWindow), bpm, id, count)
 		if err != nil {
 			s.dbFailed(w, wrap, err)
 			return

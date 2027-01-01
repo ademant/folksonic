@@ -20,20 +20,23 @@ func TestMigrateOggDurations(t *testing.T) {
 		 VALUES ('so-0', '/m/0.ogg', 'Zero', 'A', 'ar-1', 'Al', 'al-1', 'ogg', 'audio/ogg', 42, 0)`,
 		`INSERT INTO songs (id, path, title, artist, artist_id, album, album_id, suffix, content_type, mtime, duration_ms)
 		 VALUES ('so-1', '/m/1.ogg', 'One', 'A', 'ar-1', 'Al', 'al-1', 'ogg', 'audio/ogg', 42, 5000)`,
-		// Back to the layout before the migration, so it runs again on the next Init.
-		`PRAGMA user_version = 10`,
 	} {
 		if _, err := d.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	d.Close()
-
-	d, err = Init(path)
+	defer d.Close()
+	// The step alone: a later one asks for a re-read of every file.
+	tx, err := d.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	if err := migrateOggDurations(tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	mtimes := map[string]int64{}
 	rows, err := d.Query(`SELECT id, mtime FROM songs`)
 	if err != nil {

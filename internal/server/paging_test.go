@@ -111,6 +111,13 @@ func TestPageParams(t *testing.T) {
 // total header is always present.
 func TestPagingDefaultsUnchanged(t *testing.T) {
 	s := pagingFixture(t)
+	// Listed are the artists albums are by (#263), here also as the second one.
+	if r := call(t, s, "GET", "getArtists", url.Values{}, nil); r.header.Get(hdrTotal) != "2" {
+		t.Fatalf("artists without an album are listed: %s", r.header.Get(hdrTotal))
+	}
+	if _, err := s.Pool.Exec("INSERT INTO album_artists (album_id, position, artist_id) VALUES ('al-1', 1, 'ar-2')"); err != nil {
+		t.Fatal(err)
+	}
 	r := call(t, s, "GET", "getArtists", url.Values{}, nil)
 	if got := indexIDs(r.data["artists"].(map[string]any)["index"]); strings.Join(got, ",") != "ar-1,ar-2,ar-3" {
 		t.Fatalf("getArtists: %v", got)

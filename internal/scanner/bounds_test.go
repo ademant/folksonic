@@ -29,7 +29,7 @@ func TestFolderCoverMustBeAnImage(t *testing.T) {
 	if err := os.WriteFile(cover, []byte("not an image at all"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if name, _ := findDirCover(roots, song, covers, "al-1"); name != "" {
+	if name, _ := findDirCover(roots, song, covers); name != "" {
 		t.Fatalf("copied a cover that is not an image: %s", name)
 	}
 
@@ -37,8 +37,8 @@ func TestFolderCoverMustBeAnImage(t *testing.T) {
 	if err := os.WriteFile(cover, pngBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	name, failed := findDirCover(roots, song, covers, "al-1")
-	if failed || name != "al-1.folder.png" {
+	name, failed := findDirCover(roots, song, covers)
+	if failed || !strings.HasSuffix(name, ".folder.png") {
 		t.Fatalf("PNG cover: %q %v", name, failed)
 	}
 	if b, _ := os.ReadFile(filepath.Join(covers, name)); !bytes.Equal(b, pngBytes) {
@@ -53,7 +53,7 @@ func TestFolderCoverMustBeAnImage(t *testing.T) {
 	if err := os.WriteFile(cover, big, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if name, _ := findDirCover(roots, song, t.TempDir(), "al-2"); name != "" {
+	if name, _ := findDirCover(roots, song, t.TempDir()); name != "" {
 		t.Fatalf("copied a cover over the limit: %s", name)
 	}
 }
@@ -61,15 +61,15 @@ func TestFolderCoverMustBeAnImage(t *testing.T) {
 // An embedded picture is checked the same way.
 func TestEmbeddedPictureBounds(t *testing.T) {
 	covers := t.TempDir()
-	if _, err := savePicture(covers, "al-1", &tag.Picture{Ext: "jpg", Data: []byte("<html>")}); !errors.Is(err, errNotImage) {
+	if _, err := savePicture(covers, &tag.Picture{Ext: "jpg", Data: []byte("<html>")}); !errors.Is(err, errNotImage) {
 		t.Fatalf("non-image picture: %v", err)
 	}
 	big := append([]byte{0xFF, 0xD8, 0xFF}, make([]byte, maxCoverBytes)...)
-	if _, err := savePicture(covers, "al-1", &tag.Picture{Ext: "jpg", Data: big}); !errors.Is(err, errNotImage) {
+	if _, err := savePicture(covers, &tag.Picture{Ext: "jpg", Data: big}); !errors.Is(err, errNotImage) {
 		t.Fatalf("oversized picture: %v", err)
 	}
-	name, err := savePicture(covers, "al-1", &tag.Picture{Ext: "jpg", MIMEType: "image/jpeg", Data: pngBytes})
-	if err != nil || name != "al-1.png" {
+	name, err := savePicture(covers, &tag.Picture{Ext: "jpg", MIMEType: "image/jpeg", Data: pngBytes})
+	if err != nil || !strings.HasPrefix(name, "co-") || !strings.HasSuffix(name, ".png") || strings.Contains(name, "folder") {
 		t.Fatalf("PNG claimed as JPEG: %q %v", name, err)
 	}
 }

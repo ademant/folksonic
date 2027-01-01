@@ -53,9 +53,9 @@ make no Last.fm or other external lookups.
 - `getOpenSubsonicExtensions` (no sign-in required)
 
 **Library**
-- `getArtists`, `getArtist`
+- `getArtists`, `getArtist`: the list has the artists that albums are by; an artist without an album of their own is answered with the albums they appear on (#263)
 - `getAlbum`, `getAlbumList`, `getAlbumList2`
-- `getSong`
+- `getSong`: songs carry artists, albumArtists, genres, displayArtist and displayAlbumArtist, albums carry artists, displayArtist and genres (#265)
 - `getIndexes`, `getMusicDirectory`
 
 **Genres**

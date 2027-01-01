@@ -85,10 +85,22 @@ things follow:
   holds when the whole music folder moves and `music_dirs` is changed with it.
 - Correcting an album's or artist's name moves its stars to the new name and
   removes the empty entry (#262).
-- Stable IDs: `ar-…` and `al-…` derived from tag content, `so-…` from the path
-  at which a song was first found, with SHA-256
-  (32 hex characters), so re-scans are idempotent and clients keep their
-  bookmarks. Changing the scheme clears the library once; the next scan rebuilds
+- **Albums** are grouped by album artist and title (#271). Without an album
+  artist, or with one that only repeats the artist, the songs of one folder and
+  year are one album, by "Various Artists" when the artists differ; the
+  compilation tag does the same across folders. Different years do not split an
+  album, different MusicBrainz releases do. The result does not depend on the
+  order in which files are read.
+- **Several artists and genres** per song (#265): repeated Vorbis comments, ID3
+  and MP4 fields with several values, and the `ARTISTS`/`ALBUMARTISTS` tags.
+  `artist` and `genre` hold the first value, `artists`, `albumArtists` and
+  `genres` all of them, and a song is found under each. Values are never split at
+  `/`, `;` or `&`. `getArtists` lists the artists that albums are by; an artist
+  without one shows the albums they appear on (#263).
+- Stable IDs with SHA-256 (32 hex characters): `ar-…` derived from the name,
+  `so-…` from the path at which a song was first found, `al-…` from the album's
+  artist and title when it was first found. Songs and albums keep their ID when
+  that changes, so re-scans are idempotent and clients keep their bookmarks. Changing the scheme clears the library once; the next scan rebuilds
   it, and starred items and playlist entries are removed. The current scheme is
   recorded in the `settings` table under `id_scheme`.
 - HTTP `Range` support for proper seeking (via `http.ServeContent`).
@@ -223,7 +235,7 @@ Configuration is checked at startup:
 | `port`               | TCP port to bind.                                                    |
 | `host`               | Interface to bind (use `127.0.0.1` to keep it local).                |
 | `database_path`      | Path to the SQLite file. Created if missing. Holds users and keys.   |
-| `covers_dir`         | Where extracted album art is cached.                                 |
+| `covers_dir`         | Where extracted album art is cached. Covers no song uses any more are removed after a scan. |
 | `base_url`           | Public URL clients use. Embedded in pairing QR codes, signed stream links and the device flow; host is the passkey RP ID, and plain-HTTP browser requests are redirected to it. Without it those addresses take the request's `Host` header, which the client controls, and the server warns at startup (#183). |
 | `base_path`         | URL prefix to serve under, such as `/folksonic`. Empty (default) serves from the root. See [Serving under a subpath](#serving-under-a-subpath). |
 | `allow_registration` | Enables `POST /api/register` without an invitation code. Default `false`. Invitation codes work either way. A taken username is answered with 409 `username_taken`; registration attempts count against the per-address sign-in limits, so probing names or invitation codes is slowed and then refused with 429 (#190). |
@@ -401,7 +413,8 @@ envelope (`{"subsonic-response": …}`).
 
 **MusicBrainz IDs** — songs, albums and artists carry `musicBrainzId` and
 `mediaType` (`song`, `album` or `artist`), read from the files'
-`MUSICBRAINZ_TRACKID`, `MUSICBRAINZ_ALBUMID` and `MUSICBRAINZ_ARTISTID` tags
+`MUSICBRAINZ_TRACKID`, `MUSICBRAINZ_ALBUMID`, `MUSICBRAINZ_ARTISTID` and
+`MUSICBRAINZ_ALBUMARTISTID` tags
 (or the `MusicBrainz Track Id` style fields in MP3 and M4A). The value is empty
 when the file has none, and only well-formed UUIDs are kept. Upgrading an
 existing library rescans every file once at the next start, so the IDs fill in

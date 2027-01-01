@@ -281,7 +281,7 @@ func (s *State) changeItems(ctx context.Context, userID int64, rows []changeRow)
 	set := changeItemSet{artists: map[string]J{}, albums: map[string]J{}, songs: map[string]J{}}
 
 	if len(artistIDs) > 0 {
-		q := "SELECT a.id, a.name, a.mbid, (SELECT COUNT(*) FROM albums WHERE artist_id = a.id) " +
+		q := "SELECT a.id, a.name, a.mbid, (SELECT COUNT(*) FROM (" + artistAlbums("a.id") + ")) " +
 			"FROM artists a WHERE a.id IN (" + placeholders(len(artistIDs)) + ")"
 		rs, err := s.Pool.QueryContext(ctx, q, artistIDs...)
 		if err != nil {

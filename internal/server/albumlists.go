@@ -64,7 +64,7 @@ func albumListQuery(listType string, userID int64, fromYear, toYear *int64, genr
 		}
 		return albumQuery{
 			from:  "albums a",
-			where: " WHERE EXISTS (SELECT 1 FROM songs s WHERE s.album_id = a.id AND s.genre = ? COLLATE NOCASE)",
+			where: " WHERE a.id IN (SELECT s.album_id FROM song_genres g JOIN songs s ON s.id = g.song_id WHERE g.genre = ?)",
 			args:  []any{genre},
 			order: "ORDER BY a.title COLLATE NOCASE, a.id",
 		}, nil
