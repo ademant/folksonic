@@ -242,3 +242,46 @@ func TestUserBpmPatternMigration(t *testing.T) {
 		t.Fatal("out-of-range beats_per_bar was accepted")
 	}
 }
+
+// A pattern stored before half-beat steps keeps its meaning: the new column is
+// NULL, the step runs twice without harm, and the CHECK accepts only 1 or 2 (#230).
+func TestUserBpmStepsMigration(t *testing.T) {
+	d, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Exec(`CREATE TABLE user_bpms (
+		user_id INTEGER, song_id TEXT NOT NULL, bpm INTEGER NOT NULL,
+		beats_per_bar INTEGER, tapped TEXT, positions TEXT, position_deviations TEXT,
+		PRIMARY KEY (user_id, song_id)
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO user_bpms VALUES (1, 'so-1', 124, 3, '1,3', '0.62', '0.02')`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		tx, err := d.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migrateUserBpmSteps(tx); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var steps sql.NullInt64
+	if err := d.QueryRow("SELECT steps_per_beat FROM user_bpms WHERE song_id = 'so-1'").Scan(&steps); err != nil {
+		t.Fatal(err)
+	}
+	if steps.Valid {
+		t.Fatalf("old pattern got steps_per_beat=%d, want NULL", steps.Int64)
+	}
+	if _, err := d.Exec("INSERT INTO user_bpms (user_id, song_id, bpm, steps_per_beat) VALUES (1, 'so-2', 124, 3)"); err == nil {
+		t.Fatal("steps_per_beat 3 was accepted")
+	}
+}

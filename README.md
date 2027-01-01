@@ -540,18 +540,26 @@ explicit 0 is stored. Songs carry the values as `userBpm` and
 
 The tap pattern describes the bar the listener tapped, for example beats 1 and
 3 of a 3/4 bar. It is advertised as the vendor extension
-`tinysonicUserBpmPattern` (version 1), so clients check for it first. Four
+`tinysonicUserBpmPattern` (versions 1 and 2), so clients check for it first. Four
 parameters come together or not at all: `beatsPerBar` (2 to 12), `tapped` (the
-tapped beats, comma-separated, ascending, starting with 1, each at most
-`beatsPerBar`, at least two), `positions` (one per tapped beat after the first,
-ascending, each strictly between 0 and 1, the fraction of the bar where that
-beat falls) and `positionDeviations` (one per position, from 0 to 0.5). Partial
-or inconsistent input is refused with error code 10 and changes nothing. An
-omitted pattern clears a stored one. Songs then carry it as `userBpmPattern`:
+tapped steps, comma-separated, ascending, starting with 1, each at most
+`beatsPerBar` times `stepsPerBeat`, at least two and at most 24), `positions`
+(one per tapped step after the first, ascending, each strictly between 0 and 1,
+the fraction of the bar where that step falls) and `positionDeviations` (one per
+position, from 0 to 0.5). Partial or inconsistent input is refused with error code
+10 and changes nothing. An omitted pattern clears a stored one. Songs then carry
+it as `userBpmPattern`:
 
 ```json
 "userBpmPattern": {"beatsPerBar": 3, "tapped": [1, 3], "positions": [0.62], "positionDeviations": [0.02]}
 ```
+
+Version 2 adds the optional `stepsPerBeat`: `1` (the default: `tapped` counts
+whole beats, as in version 1) or `2` (half beats). With `stepsPerBeat=2`, step
+2b−1 is beat b and step 2b is the offbeat after it, so a gavotte tapped on every
+beat plus the offbeat after beat 3 is `tapped=1,3,5,6,7,9,11,13,15` with
+`beatsPerBar=8`. Songs carry `"stepsPerBeat": 2` only for half beats. `stepsPerBeat`
+is refused without the other four parameters.
 
 `bpm` stays the tempo of the beat, not of the bar. Beat positions within the
 audio are not derived here; the pattern only describes the bar. They are personal and never shared, and they survive

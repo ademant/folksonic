@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -120,5 +121,71 @@ func TestUserBpmPatternInLibraryChanges(t *testing.T) {
 	}
 	if strings.Count(body, "userBpmPattern") != 1 {
 		t.Fatalf("pattern on songs without one: %s", body)
+	}
+}
+
+// A gavotte tapped on every beat plus the offbeat after beat 3 is stored in
+// half-beat steps and returned with stepsPerBeat (#230).
+func TestSetUserBpmStoresHalfBeatPattern(t *testing.T) {
+	s, _, key := keyFixture(t)
+	q := "id=so-1&bpm=124&beatsPerBar=8&stepsPerBeat=2&tapped=1,3,5,6,7,9,11,13,15" +
+		"&positions=0.125,0.25,0.3125,0.375,0.5,0.625,0.75,0.875" +
+		"&positionDeviations=0.01,0.01,0.02,0.01,0.01,0.01,0.01,0.01"
+	if body := setUserBpm(t, s, key, q); !strings.Contains(body, `"status":"ok"`) {
+		t.Fatalf("setUserBpm: %s", body)
+	}
+	body := songBody(t, s, key, "so-1")
+	if !strings.Contains(body, `"stepsPerBeat":2`) || !strings.Contains(body, `"tapped":[1,3,5,6,7,9,11,13,15]`) {
+		t.Fatalf("half-beat pattern not returned: %s", body)
+	}
+}
+
+// A pattern without stepsPerBeat is version 1: it is stored as whole beats and
+// its songs carry no stepsPerBeat.
+func TestSetUserBpmVersionOneHasNoStepsField(t *testing.T) {
+	s, _, key := keyFixture(t)
+	setUserBpm(t, s, key, "id=so-1&bpm=124"+patternQuery)
+	if body := songBody(t, s, key, "so-1"); strings.Contains(body, "stepsPerBeat") {
+		t.Fatalf("version 1 pattern carries stepsPerBeat: %s", body)
+	}
+}
+
+// Half-beat patterns that break the rules are refused, and the row stays as it was (#230).
+func TestSetUserBpmHalfBeatRefusalKeepsRow(t *testing.T) {
+	s, _, key := keyFixture(t)
+	setUserBpm(t, s, key, "id=so-1&bpm=124&deviation=3.25"+patternQuery)
+	before := songBody(t, s, key, "so-1")
+	twentyFive := make([]string, 0, 25)
+	twentyPos := make([]string, 0, 24)
+	for i := 1; i <= 25; i++ {
+		twentyFive = append(twentyFive, strconv.Itoa(i))
+	}
+	for i := 1; i < 25; i++ {
+		twentyPos = append(twentyPos, "0.5")
+	}
+	bad := []string{
+		"&beatsPerBar=8&stepsPerBeat=2&tapped=1,17&positions=0.5&positionDeviations=0.01", // step above 8 x 2
+		"&beatsPerBar=8&stepsPerBeat=3&tapped=1,3&positions=0.5&positionDeviations=0.01",  // three steps per beat
+		"&beatsPerBar=8&stepsPerBeat=0&tapped=1,3&positions=0.5&positionDeviations=0.01",  // zero steps per beat
+		"&stepsPerBeat=2", // stepsPerBeat without a pattern
+		"&beatsPerBar=8&stepsPerBeat=2&tapped=" + strings.Join(twentyFive, ",") + "&positions=" + strings.Join(twentyPos, ",") + "&positionDeviations=" + strings.Join(twentyPos, ","), // 25 steps
+	}
+	for _, extra := range bad {
+		body := setUserBpm(t, s, key, "id=so-1&bpm=130"+extra)
+		if !strings.Contains(body, `"code":10`) {
+			t.Errorf("%.60s: %s", extra, body)
+		}
+		if after := songBody(t, s, key, "so-1"); after != before {
+			t.Errorf("%.60s changed the stored row", extra)
+		}
+	}
+}
+
+// The extension lists versions 1 and 2.
+func TestUserBpmPatternExtensionListsVersionTwo(t *testing.T) {
+	s, _, _ := keyFixture(t)
+	body := getWith(t, s.routes(), "/rest/getOpenSubsonicExtensions.view", "", true).Body.String()
+	if !strings.Contains(body, `"name":"tinysonicUserBpmPattern","versions":[1,2]`) {
+		t.Fatalf("versions not 1 and 2: %s", body)
 	}
 }

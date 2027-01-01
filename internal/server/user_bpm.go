@@ -22,17 +22,31 @@ const (
 	minPatternBeats     = 2
 	maxPatternBeats     = 12
 	maxPatternDeviation = 0.5
+	// maxPatternTapped is the most tapped steps in one pattern (#230).
+	maxPatternTapped = 24
 )
 
 // userBpmPattern is the bar shape of the taps behind a personal BPM (#228):
-// the beats in the bar, the beats the listener tapped, and where each tapped
-// beat after the first falls in the bar as a fraction of it, with its spread.
-// Positions and Deviations have one value per tapped beat after the first.
+// the beats in the bar, the steps the listener tapped, and where each tapped
+// step after the first falls in the bar as a fraction of it, with its spread.
+// Positions and Deviations have one value per tapped step after the first.
+// StepsPerBeat is 1 (whole beats, version 1) or 2 (half beats, version 2, #230);
+// a zero value means 1. Tapped counts steps, so with 2 step 2b-1 is beat b and
+// step 2b is the offbeat after it.
 type userBpmPattern struct {
-	BeatsPerBar int
-	Tapped      []int
-	Positions   []float64
-	Deviations  []float64
+	BeatsPerBar  int
+	StepsPerBeat int
+	Tapped       []int
+	Positions    []float64
+	Deviations   []float64
+}
+
+// steps is the steps per beat, 1 when unset.
+func (p *userBpmPattern) steps() int {
+	if p.StepsPerBeat == 0 {
+		return 1
+	}
+	return p.StepsPerBeat
 }
 
 // SetUserBpm stores the caller's BPM, the spread of the taps behind it and
@@ -97,9 +111,10 @@ func requestUserBpmDeviation(r *http.Request) (*float64, bool) {
 	return &value, true
 }
 
-// requestUserBpmPattern reads the four pattern parameters. None of them means
-// no pattern. Some of them without the others, or values that do not form a
-// consistent pattern, return the error message and nothing is stored (#228).
+// requestUserBpmPattern reads the four pattern parameters and the optional
+// stepsPerBeat (#230). None of them means no pattern. Some of them without the
+// others, or values that do not form a consistent pattern, return the error
+// message and nothing is stored (#228).
 func requestUserBpmPattern(r *http.Request) (*userBpmPattern, string) {
 	query := r.URL.Query()
 	names := []string{"beatsPerBar", "tapped", "positions", "positionDeviations"}
@@ -110,10 +125,21 @@ func requestUserBpmPattern(r *http.Request) (*userBpmPattern, string) {
 		}
 	}
 	if present == 0 {
+		if query.Has("stepsPerBeat") {
+			return nil, "Invalid parameter: stepsPerBeat must be sent with beatsPerBar, tapped, positions and positionDeviations"
+		}
 		return nil, ""
 	}
 	if present != len(names) {
 		return nil, "Invalid parameter: beatsPerBar, tapped, positions and positionDeviations must be sent together"
+	}
+	steps := 1
+	if query.Has("stepsPerBeat") {
+		n, err := strconv.Atoi(query.Get("stepsPerBeat"))
+		if err != nil || (n != 1 && n != 2) {
+			return nil, "Invalid parameter: stepsPerBeat must be 1 or 2"
+		}
+		steps = n
 	}
 	beats, err := strconv.Atoi(query.Get("beatsPerBar"))
 	if err != nil || beats < minPatternBeats || beats > maxPatternBeats {
@@ -131,7 +157,7 @@ func requestUserBpmPattern(r *http.Request) (*userBpmPattern, string) {
 	if !ok {
 		return nil, "Invalid parameter: positionDeviations must be comma-separated numbers"
 	}
-	p := &userBpmPattern{BeatsPerBar: beats, Tapped: tapped, Positions: positions, Deviations: deviations}
+	p := &userBpmPattern{BeatsPerBar: beats, StepsPerBeat: steps, Tapped: tapped, Positions: positions, Deviations: deviations}
 	if msg := p.check(); msg != "" {
 		return nil, "Invalid parameter: " + msg
 	}
@@ -140,15 +166,21 @@ func requestUserBpmPattern(r *http.Request) (*userBpmPattern, string) {
 
 // check returns the first rule the pattern breaks, or "" when it is valid.
 func (p *userBpmPattern) check() string {
+	if s := p.steps(); s != 1 && s != 2 {
+		return "stepsPerBeat must be 1 or 2"
+	}
 	if len(p.Tapped) < 2 {
-		return "tapped needs at least two beats"
+		return "tapped needs at least two steps"
+	}
+	if len(p.Tapped) > maxPatternTapped {
+		return "tapped allows at most 24 steps"
 	}
 	if p.Tapped[0] != 1 {
 		return "tapped must start with 1"
 	}
 	for i, beat := range p.Tapped {
-		if beat > p.BeatsPerBar {
-			return "tapped beats must not be more than beatsPerBar"
+		if beat > p.BeatsPerBar*p.steps() {
+			return "tapped steps must not be more than beatsPerBar times stepsPerBeat"
 		}
 		if i > 0 && beat <= p.Tapped[i-1] {
 			return "tapped must be ascending"
@@ -223,8 +255,8 @@ func joinFloats(values []float64) string {
 
 // decodeUserBpmPattern rebuilds a stored pattern. It returns nil when none is
 // stored or the stored text does not parse, so a bad row shows no pattern
-// rather than a broken one.
-func decodeUserBpmPattern(beats sql.NullInt64, tapped, positions, deviations sql.NullString) *userBpmPattern {
+// rather than a broken one. A NULL steps value is 1, as before version 2.
+func decodeUserBpmPattern(beats sql.NullInt64, steps sql.NullInt64, tapped, positions, deviations sql.NullString) *userBpmPattern {
 	if !beats.Valid || !tapped.Valid || !positions.Valid || !deviations.Valid {
 		return nil
 	}
@@ -234,21 +266,29 @@ func decodeUserBpmPattern(beats sql.NullInt64, tapped, positions, deviations sql
 	if !ok1 || !ok2 || !ok3 {
 		return nil
 	}
-	p := &userBpmPattern{BeatsPerBar: int(beats.Int64), Tapped: t, Positions: pos, Deviations: dev}
+	p := &userBpmPattern{BeatsPerBar: int(beats.Int64), StepsPerBeat: 1, Tapped: t, Positions: pos, Deviations: dev}
+	if steps.Valid {
+		p.StepsPerBeat = int(steps.Int64)
+	}
 	if p.check() != "" {
 		return nil
 	}
 	return p
 }
 
-// json is the pattern as a song carries it in userBpmPattern.
+// json is the pattern as a song carries it in userBpmPattern. stepsPerBeat
+// appears only for half beats, so version 1 answers are unchanged (#230).
 func (p *userBpmPattern) json() J {
-	return J{
+	out := J{
 		"beatsPerBar":        p.BeatsPerBar,
 		"tapped":             p.Tapped,
 		"positions":          p.Positions,
 		"positionDeviations": p.Deviations,
 	}
+	if p.steps() == 2 {
+		out["stepsPerBeat"] = 2
+	}
+	return out
 }
 
 // repoSetUserBpm stores a BPM from 20 to 300 with its optional tap spread and
@@ -263,20 +303,21 @@ func repoSetUserBpm(ctx context.Context, db *sql.DB, userID int64, songID string
 	if deviation != nil {
 		spread = sql.NullFloat64{Float64: *deviation, Valid: true}
 	}
-	var beats sql.NullInt64
+	var beats, steps sql.NullInt64
 	var tapped, positions, deviations sql.NullString
 	if pattern != nil {
 		beats = sql.NullInt64{Int64: int64(pattern.BeatsPerBar), Valid: true}
+		steps = sql.NullInt64{Int64: int64(pattern.steps()), Valid: true}
 		tapped = sql.NullString{String: joinInts(pattern.Tapped), Valid: true}
 		positions = sql.NullString{String: joinFloats(pattern.Positions), Valid: true}
 		deviations = sql.NullString{String: joinFloats(pattern.Deviations), Valid: true}
 	}
 	_, err := db.ExecContext(ctx,
-		"INSERT INTO user_bpms (user_id, song_id, bpm, deviation, beats_per_bar, tapped, positions, position_deviations) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?) "+
+		"INSERT INTO user_bpms (user_id, song_id, bpm, deviation, beats_per_bar, steps_per_beat, tapped, positions, position_deviations) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "+
 			"ON CONFLICT(user_id, song_id) DO UPDATE SET bpm = excluded.bpm, deviation = excluded.deviation, "+
-			"beats_per_bar = excluded.beats_per_bar, tapped = excluded.tapped, "+
+			"beats_per_bar = excluded.beats_per_bar, steps_per_beat = excluded.steps_per_beat, tapped = excluded.tapped, "+
 			"positions = excluded.positions, position_deviations = excluded.position_deviations",
-		userID, songID, bpm, spread, beats, tapped, positions, deviations)
+		userID, songID, bpm, spread, beats, steps, tapped, positions, deviations)
 	return err
 }
