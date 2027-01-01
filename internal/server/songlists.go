@@ -73,7 +73,7 @@ func (s *State) similarSongs(w http.ResponseWriter, r *http.Request, wrap string
 		writeError(w, 70, "Song not found")
 		return
 	}
-	songs, err := s.similarTo(ctx, seed, int(count))
+	songs, err := s.similarTo(ctx, seed, count)
 	if err != nil {
 		s.dbFailed(w, wrap, err)
 		return
