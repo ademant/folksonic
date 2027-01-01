@@ -1940,6 +1940,15 @@ paths:
                     properties:
                       running: {type: boolean}
                       count: {type: integer, description: Files read by the running scan.}
+                      blockedRemovals:
+                        type: array
+                        description: Music folders whose missing songs were kept because too many were missing at once. Confirm their removal with `POST /api/library/scan`.
+                        items:
+                          type: object
+                          properties:
+                            folder: {type: string}
+                            missing: {type: integer, description: Songs whose files are missing.}
+                            known: {type: integer, description: Songs in the library under this folder.}
                   job:
                     $ref: '#/components/schemas/LibraryJob'
                   ffmpeg:
@@ -1973,6 +1982,17 @@ paths:
         - bearerAuth: []
       tags: [Library]
       summary: Rescan the music folders
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirmRemovals:
+                  type: boolean
+                  default: false
+                  description: Let this one scan remove missing songs even when a large part of a music folder is missing.
       responses:
         '202':
           description: Scan started.

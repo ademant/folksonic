@@ -23,39 +23,70 @@ const watchDebounce = 750 * time.Millisecond
 // filesystem: new audio files are scanned and inserted, removed files are
 // purged from the database. It blocks until ctx is cancelled.
 func Watch(ctx context.Context, pool *sql.DB, roots []string, coversDir string, songTags []string, progress *Progress) error {
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
+	return newWatcher(pool, roots, coversDir, songTags, progress, watchDebounce, removeGrace).run(ctx)
+}
+
+// watcher is the state of one Watch call. debounce and grace are watchDebounce
+// and removeGrace, shorter in tests.
+type watcher struct {
+	fs        *fsnotify.Watcher
+	pool      *sql.DB
+	roots     []string
+	coversDir string
+	songTags  []string
+	progress  *Progress
+	changed   *debouncer
+	removed   *removalQueue
+}
+
+func newWatcher(pool *sql.DB, roots []string, coversDir string, songTags []string, progress *Progress, debounce, grace time.Duration) *watcher {
+	w := &watcher{pool: pool, roots: roots, coversDir: coversDir, songTags: songTags, progress: progress}
+	w.changed = newDebouncer(debounce)
+	w.removed = newRemovalQueue(grace, w.handleRemoved)
+	return w
+}
+
+func (w *watcher) run(ctx context.Context) error {
+	var err error
+	if w.fs, err = fsnotify.NewWatcher(); err != nil {
 		return err
 	}
-	defer w.Close()
+	defer w.fs.Close()
 
-	for _, root := range roots {
-		progress.watchFailures.Add(int64(addRecursive(w, root)))
+	for _, root := range w.roots {
+		w.progress.watchFailures.Add(int64(addRecursive(w.fs, root)))
 	}
-	logging.Infof("watch: monitoring %d music director(ies) for changes (%d directories not watched)", len(roots), progress.WatchFailures())
+	logging.Infof("watch: monitoring %d music director(ies) for changes (%d directories not watched)", len(w.roots), w.progress.WatchFailures())
 
-	d := newDebouncer(watchDebounce)
-	defer d.stopAll()
+	defer w.changed.stopAll()
+	defer w.removed.stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case err, ok := <-w.Errors:
+		case err, ok := <-w.fs.Errors:
 			if !ok {
 				return nil
 			}
 			logging.Errorf("watch error: %v", err)
-		case ev, ok := <-w.Events:
+		case ev, ok := <-w.fs.Events:
 			if !ok {
 				return nil
 			}
-			handleEvent(w, pool, roots, coversDir, songTags, ev, d, progress)
+			w.handleEvent(ev)
 		}
 	}
 }
 
-func handleEvent(w *fsnotify.Watcher, pool *sql.DB, roots []string, coversDir string, songTags []string, ev fsnotify.Event, d *debouncer, progress *Progress) {
+// process reads the file at path once it has been quiet for the debounce time.
+func (w *watcher) process(path string) {
+	w.changed.schedule(path, func() {
+		runProcess(w.pool, w.roots, w.coversDir, w.songTags, path, w.progress)
+	})
+}
+
+func (w *watcher) handleEvent(ev fsnotify.Event) {
 	switch {
 	case ev.Op&fsnotify.Create != 0:
 		info, err := os.Stat(ev.Name)
@@ -65,48 +96,101 @@ func handleEvent(w *fsnotify.Watcher, pool *sql.DB, roots []string, coversDir st
 		if info.IsDir() {
 			// A new directory, or a link to one: watched and walked only
 			// while it stays inside the music folders (#177).
-			if !Contained(roots, ev.Name) {
+			if !Contained(w.roots, ev.Name) {
 				logging.Warnf("watch: skipping %s: it leads outside the music folders", ev.Name)
 				return
 			}
-			progress.watchFailures.Add(int64(addRecursive(w, ev.Name)))
-			walkAudio(roots, ev.Name, make(map[string]bool), func(p string) {
-				d.schedule(p, func() { runProcess(pool, roots, coversDir, songTags, p, progress) })
-			})
+			w.progress.watchFailures.Add(int64(addRecursive(w.fs, ev.Name)))
+			walkAudio(w.roots, ev.Name, make(map[string]bool), w.process)
 			return
 		}
 		if hasAudioExt(ev.Name) {
-			d.schedule(ev.Name, func() { runProcess(pool, roots, coversDir, songTags, ev.Name, progress) })
+			w.removed.cancel(ev.Name)
+			w.process(ev.Name)
 		}
 
 	case ev.Op&fsnotify.Write != 0:
 		if hasAudioExt(ev.Name) {
-			d.schedule(ev.Name, func() { runProcess(pool, roots, coversDir, songTags, ev.Name, progress) })
+			w.removed.cancel(ev.Name)
+			w.process(ev.Name)
 		}
 
 	case ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0:
-		d.cancel(ev.Name)
-		// We don't know whether the path was a file or a directory anymore.
-		// Try the single-song path first, then a prefix sweep in case a whole
-		// directory disappeared without per-file events.
-		clearFailure(pool, ev.Name)
-		if id, err := DeletePath(pool, ev.Name); err != nil {
-			logging.Errorf("watch delete %s: %v", ev.Name, err)
-		} else {
-			progress.songChanged(id)
-		}
-		// A file cannot contain songs, so the directory sweep is only needed
-		// for paths that are not audio files. This avoids a full-table LIKE
-		// scan on every removed audio file.
-		if !hasAudioExt(ev.Name) {
-			if err := deletePrefix(pool, ev.Name, progress); err != nil {
-				logging.Errorf("watch delete prefix %s: %v", ev.Name, err)
+		// Nothing is deleted yet: the file may be back in a moment (#260).
+		w.changed.cancel(ev.Name)
+		w.removed.add(ev.Name)
+	}
+}
+
+// handleRemoved removes the songs at and below paths whose files are still
+// gone after the grace period. A file that is back is read as an update.
+func (w *watcher) handleRemoved(paths []string) {
+	gone := map[string][]string{} // by music folder
+	seen := map[string]bool{}
+	for _, path := range paths {
+		songs := []string{path}
+		// We don't know whether the path was a file or a directory anymore. A
+		// file cannot contain songs, so the directory sweep is only needed for
+		// paths that are not audio files. This avoids a full-table LIKE scan
+		// on every removed audio file.
+		if !hasAudioExt(path) {
+			below, err := songPathsUnder(w.pool, path)
+			if err != nil {
+				logging.Errorf("watch: songs below %s: %v", path, err)
+				continue
 			}
-			if _, err := pool.Exec(`DELETE FROM scan_failures WHERE path LIKE ? ESCAPE '\'`, likePrefix(ev.Name)); err != nil {
-				logging.Errorf("watch delete failures under %s: %v", ev.Name, err)
+			songs = append(songs, below...)
+		}
+		for _, p := range songs {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			if !fileGone(p) {
+				if hasAudioExt(p) {
+					w.process(p)
+				}
+				continue
+			}
+			var known int
+			if err := w.pool.QueryRow("SELECT COUNT(*) FROM songs WHERE path = ?", p).Scan(&known); err != nil {
+				logging.Errorf("watch: looking up %s: %v", p, err)
+			} else if known > 0 {
+				root := innermostRoot(w.roots, p)
+				gone[root] = append(gone[root], p)
+			}
+		}
+		if fileGone(path) {
+			if _, err := w.pool.Exec(`DELETE FROM scan_failures WHERE path = ? OR path LIKE ? ESCAPE '\'`, path, likePrefix(path)); err != nil {
+				logging.Errorf("watch delete failures under %s: %v", path, err)
 			}
 		}
 	}
+	for root, missing := range gone {
+		known, err := songPathsUnder(w.pool, root)
+		if err != nil {
+			logging.Errorf("watch: songs below %s: %v", root, err)
+			continue
+		}
+		if massRemoval(len(known), len(missing)) {
+			b := BlockedRemoval{Folder: root, Missing: len(missing), Known: len(known)}
+			logBlocked(b)
+			w.progress.addBlocked(b)
+			continue
+		}
+		removeSongs(w.pool, missing, w.progress)
+	}
+}
+
+// innermostRoot is the deepest music folder that contains path.
+func innermostRoot(roots []string, path string) string {
+	best := ""
+	for _, r := range rootsOf(roots, path) {
+		if len(r) > len(best) {
+			best = r
+		}
+	}
+	return best
 }
 
 // watchScans is how many files the watcher reads at once. A bulk copy fires
@@ -248,24 +332,6 @@ func pruneArtist(tx *sql.Tx, artistID string) error {
 	}
 	_, err := tx.Exec("DELETE FROM starred WHERE id = ?", artistID)
 	return err
-}
-
-// deletePrefix removes every song whose path lives under prefix. Used when a
-// directory is removed and we don't get per-file events for its contents.
-func deletePrefix(pool *sql.DB, prefix string, progress *Progress) error {
-	paths, err := songPathsUnder(pool, prefix)
-	if err != nil {
-		return err
-	}
-	for _, p := range paths {
-		id, err := DeletePath(pool, p)
-		if err != nil {
-			logging.Errorf("watch delete %s: %v", p, err)
-			continue
-		}
-		progress.songChanged(id)
-	}
-	return nil
 }
 
 type debouncer struct {

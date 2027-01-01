@@ -465,12 +465,26 @@ func (s *State) GetScanStatus(w http.ResponseWriter, r *http.Request) {
 		"count":         s.Progress.Count(),
 		"watchFailures": s.Progress.WatchFailures(),
 	}
+	// Songs kept although their files are missing, until a librarian confirms
+	// their removal (#270). The folders are named on the library page only.
+	if n := missingKept(s.Progress.BlockedRemovals()); n > 0 {
+		st["missingSongsKept"] = n
+	}
 	if n, err := scanner.CountFailures(s.Pool); err == nil {
 		st["scanFailures"] = n
 	} else {
 		logging.Errorf("getScanStatus: %v", err)
 	}
 	writeOK(w, J{"scanStatus": st})
+}
+
+// missingKept is the number of songs in blocked removals.
+func missingKept(blocked []scanner.BlockedRemoval) int {
+	n := 0
+	for _, b := range blocked {
+		n += b.Missing
+	}
+	return n
 }
 
 func (s *State) StartScan(w http.ResponseWriter, r *http.Request) {

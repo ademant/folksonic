@@ -23,6 +23,9 @@ type Args struct {
 	ConfigPath string
 	NoScan     bool
 	NoWatch    bool
+	// ConfirmRemovals lets the startup scan remove songs even when a large
+	// part of a music folder is missing (#270).
+	ConfirmRemovals bool
 	// LogLevel overrides the config's log_level when not empty.
 	LogLevel string
 }
@@ -33,6 +36,7 @@ func Parse() Args {
 	flag.StringVar(&a.ConfigPath, "c", "smolsonic.toml", "Path to the TOML config file (shorthand)")
 	flag.BoolVar(&a.NoScan, "no-scan", false, "Skip the startup library scan")
 	flag.BoolVar(&a.NoWatch, "no-watch", false, "Disable the filesystem watcher that keeps the library in sync")
+	flag.BoolVar(&a.ConfirmRemovals, "confirm-removals", false, "Let the startup scan remove missing songs even when most of a music folder is missing")
 	flag.StringVar(&a.LogLevel, "log-level", "", "Minimum log level: debug, info, warn or error (overrides log_level in the config)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(),

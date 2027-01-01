@@ -37,6 +37,7 @@ type Progress struct {
 	// or the watcher inserted, updated or removed, so the server can drop
 	// what it cached about it (#197).
 	songChange atomic.Pointer[func(id string)]
+	removals   removalGuard
 }
 
 // SetSongChanged registers fn to run with the id of every song that was
@@ -82,6 +83,9 @@ type Stats struct {
 	// Failed counts files that are no audio or that a parser failed on,
 	// including those recorded by an earlier run (#219).
 	Failed int
+	// Blocked lists the folders whose missing songs were kept because too
+	// many were missing at once (#270).
+	Blocked []BlockedRemoval
 }
 
 type processResult int
@@ -100,12 +104,14 @@ const (
 // Songs are pruned per root: a song is removed only if its root was read
 // completely and its file was not seen. A root that cannot be read blocks
 // pruning for its own songs only, so one unavailable disk does not cost the
-// rest of the library its entries.
+// rest of the library its entries. So does a root with too many missing songs,
+// unless Progress.ConfirmRemovals was called before this scan (#270).
 func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, progress *Progress) (Stats, error) {
 	progress.running.Store(true)
 	progress.count.Store(0)
 	defer progress.changed() // runs after the slot is released
 	defer progress.running.Store(false)
+	confirmed := progress.takeConfirmation()
 
 	if err := os.MkdirAll(coversDir, 0o755); err != nil {
 		return Stats{}, fmt.Errorf("creating covers dir %s: %w", coversDir, err)
@@ -114,7 +120,7 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	var stats Stats
 	seen := make(map[string]bool)
 	visited := make(map[string]bool)
-	var completeRoots []string
+	var completeRoots, unreadRoots []string
 	for _, root := range roots {
 		failures := walkAudio(roots, root, visited, func(path string) {
 			seen[path] = true
@@ -142,17 +148,23 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 		if failures == 0 {
 			completeRoots = append(completeRoots, root)
 		} else {
+			unreadRoots = append(unreadRoots, root)
 			logging.Warnf("scan: %s: %d unreadable directories, its missing songs are kept", root, failures)
 		}
 	}
 	// Songs whose files vanished while the server was down are removed only
 	// under roots that were read completely.
-	pruned, err := pruneMissing(pool, completeRoots, seen, progress)
+	gone, prunedRoots, blocked, err := planPrune(pool, completeRoots, unreadRoots, seen, confirmed)
 	if err != nil {
 		return stats, fmt.Errorf("pruning missing songs: %w", err)
 	}
-	stats.Pruned = pruned
-	if err := pruneFailures(pool, completeRoots, seen); err != nil {
+	for _, b := range blocked {
+		logBlocked(b)
+	}
+	progress.setBlocked(blocked)
+	stats.Blocked = blocked
+	stats.Pruned = removeSongs(pool, gone, progress)
+	if err := pruneFailures(pool, prunedRoots, seen); err != nil {
 		logging.Errorf("scan: pruning recorded failures: %v", err)
 	}
 	if _, err := pool.Exec(
@@ -165,29 +177,22 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	return stats, nil
 }
 
-// pruneMissing removes songs under root whose paths were not seen during the
-// walk, along with any album or artist left empty by the removal.
-func pruneMissing(pool *sql.DB, roots []string, seen map[string]bool, progress *Progress) (int, error) {
+// removeSongs removes the songs at paths, along with any album or artist left
+// empty by the removal. It returns how many were removed.
+func removeSongs(pool *sql.DB, paths []string, progress *Progress) int {
 	n := 0
-	for _, root := range roots {
-		paths, err := songPathsUnder(pool, root)
+	for _, p := range paths {
+		id, err := DeletePath(pool, p)
 		if err != nil {
-			return n, err
+			logging.Errorf("remove %s: %v", p, err)
+			continue
 		}
-		for _, p := range paths {
-			if seen[p] {
-				continue
-			}
-			id, err := DeletePath(pool, p)
-			if err != nil {
-				logging.Errorf("prune %s: %v", p, err)
-				continue
-			}
+		if id != "" {
 			progress.songChanged(id)
 			n++
 		}
 	}
-	return n, nil
+	return n
 }
 
 // walkAudio recursively walks dir, following symlinks for both files and

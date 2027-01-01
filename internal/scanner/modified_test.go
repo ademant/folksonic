@@ -48,6 +48,7 @@ func TestLibraryModified(t *testing.T) {
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
+	p.ConfirmRemovals() // the folder's only song (#270)
 	if _, err := Scan(pool, []string{music}, t.TempDir(), nil, &p); err != nil {
 		t.Fatal(err)
 	}
