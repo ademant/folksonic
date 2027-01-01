@@ -109,11 +109,18 @@ func handleEvent(w *fsnotify.Watcher, pool *sql.DB, roots []string, coversDir st
 	}
 }
 
+// watchScans is how many files the watcher reads at once. A bulk copy fires
+// one debounced scan per file at the same moment; without a limit every one
+// would read its tags and cover at once (#252).
+var watchScans = make(chan struct{}, 2)
+
 func runProcess(pool *sql.DB, roots []string, coversDir string, songTags []string, path string, progress *Progress) {
 	// File may have vanished between event and debounce fire.
 	if _, err := os.Stat(path); err != nil {
 		return
 	}
+	watchScans <- struct{}{}
+	defer func() { <-watchScans }()
 	// processFile contains parser panics (#219); a file it could not read
 	// is recorded and not retried until it changes.
 	res, err := processFile(pool, roots, path, coversDir, songTags)

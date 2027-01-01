@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/tsirysndr/tinysonic/internal/bpm"
+	"github.com/tsirysndr/tinysonic/internal/logging"
 )
 
 // maxToolOutput bounds what is kept of a tool's stdout and stderr.
@@ -50,6 +52,10 @@ func runTool(ctx context.Context, command string, args []string, okExit func(int
 		return nil, nil, err
 	}
 	err = cmd.Wait()
+	if peak := peakRSSBytes(cmd.ProcessState); peak > 0 {
+		// Logged per run so memory_limit can be chosen from data (#252).
+		logging.Infof("analysis tool=%s peak_rss_mb=%d", filepath.Base(command), peak>>20)
+	}
 	if ctx.Err() != nil {
 		return nil, nil, ctx.Err()
 	}
