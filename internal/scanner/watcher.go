@@ -112,7 +112,28 @@ func (w *watcher) lost() *lostSongs {
 	return &lost
 }
 
+// readBeside looks again at the songs in dir, whose cover or lyrics files
+// changed. Songs these files do not belong to are not read (#264, #272).
+func (w *watcher) readBeside(dir string) {
+	paths, err := songPathsUnder(w.pool, dir)
+	if err != nil {
+		logging.Errorf("watch: songs in %s: %v", dir, err)
+		return
+	}
+	for _, p := range paths {
+		if filepath.Dir(p) == dir {
+			w.read(p)
+		}
+	}
+}
+
 func (w *watcher) handleEvent(ev fsnotify.Event) {
+	if isSidecar(ev.Name) && ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0 {
+		dir := filepath.Dir(ev.Name)
+		// The key is no path of an audio file.
+		w.changed.schedule(filepath.Join(dir, "*"), func() { w.readBeside(dir) })
+		return
+	}
 	switch {
 	case ev.Op&fsnotify.Create != 0:
 		info, err := os.Stat(ev.Name)

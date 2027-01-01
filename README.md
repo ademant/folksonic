@@ -56,11 +56,14 @@ things follow:
   [abema/go-mp4](https://pkg.go.dev/github.com/abema/go-mp4),
   [go-audio/wav](https://pkg.go.dev/github.com/go-audio/wav),
   inline OGG container parser for Vorbis + Opus).
-- Falls back to `cover.jpg` / `folder.jpg` / `front.jpg` next to the audio file
-  if there's no embedded picture. A cover, embedded or in the folder, is used
-  only when it is a JPEG, PNG, GIF, BMP, TIFF or WebP image (by its content,
-  not its name) of at most 16 MiB, and a folder cover only when it is a
-  regular file. Covers are written through a temporary file and a rename.
+- Falls back to `cover`, `folder`, `front` or `album` as `.jpg` or `.png` in the
+  song's folder, whatever the case (`Folder.jpg`); the first in this order wins,
+  and an embedded picture wins over all. A folder cover added, replaced or
+  removed later is noticed by the scan and the watcher (#264). A cover, embedded
+  or in the folder, is used only when it is a JPEG, PNG, GIF, BMP, TIFF or WebP
+  image (by its content, not its name) of at most 16 MiB, and a folder cover only
+  when it is a regular file. Covers are written through a temporary file and a
+  rename.
 - `getCoverArt` with `size` returns a scaled copy (#231). The size is rounded up
   to 128, 256, 512 or 1024 px on the longer side, keeping the aspect ratio. No
   size, a size above 1024, or a cover that is already no larger than the step is
@@ -678,11 +681,20 @@ The scanner reads each file's lyrics tag: `USLT` in MP3, `LYRICS` in FLAC and
 Vorbis (Ogg, Opus), and `©lyr` in M4A. The text is stored as it is in the tag,
 so LRC text keeps its timestamps, and nothing is written back to the file. A
 text over 256 KiB is not treated as lyrics and is ignored (#198).
+
+Lyrics are also read from a `.lrc` file with the song's name beside it
+(`a.flac`, `a.lrc`), in UTF-8, UTF-16 or Latin-1. Where a song has both, timed
+lyrics win over untimed ones, and then the tag over the file. Adding, changing or
+removing the file is noticed like a folder cover (#272).
+
 After an upgrade every file is read once more at the next scan, so the lyrics
 fill in without a manual rescan; the audio is not reanalysed.
 
-`getLyricsBySongId` returns the lyrics as one unsynchronised entry, one line per
-line of text, and the language is `und`. `getLyrics` looks up the one song with
+`getLyricsBySongId` returns the lyrics as one entry, one line per line of text,
+and the language is `und`. Lyrics with LRC times are `synced: true`, with `start`
+in milliseconds per line; `[offset:…]` is applied, and lines such as `[ar:…]` and
+times within a line are left out. `getLyrics` gives the text without the times. It
+looks up the one song with
 the given artist and title, ignoring case, and returns its lyrics; when two
 songs share the name it gives no lyrics rather than a guess.
 
@@ -1957,6 +1969,7 @@ internal/
   db/                          schema, numbered migrations (user_version), FTS5, SQLite pragmas
   models/                      Artist / Album / Song / Playlist row types
   audioinfo/                   per-format duration and bitrate probers
+  lyrics/                      LRC parser for timed lyrics
   scanner/                     WalkDir scan, tag extraction, cover art, watcher, IDs
   logging/                     leveled logging (log/slog), journald priorities
   bpm/                         built-in tempo estimator, ffmpeg decoding

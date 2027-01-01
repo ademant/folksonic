@@ -64,6 +64,7 @@ Copy `smolsonic.example.toml` to `smolsonic.toml` for local testing. Don't commi
 | `internal/models/` | Artist / Album / Song / Playlist row types |
 | `internal/audioinfo/` | Per-format duration and bitrate probing |
 | `internal/scanner/` | `WalkDir` scan, tag extraction, cover art, fsnotify watcher, ID generation |
+| `internal/lyrics/` | LRC parser (timed lyrics) |
 | `internal/server/server.go` | Routing, CORS, request logging, song cache |
 | `internal/server/auth.go` | Caller resolution: API key, session, Subsonic credentials |
 | `internal/server/api_users.go` | JSON endpoints for accounts, API keys and pairing |

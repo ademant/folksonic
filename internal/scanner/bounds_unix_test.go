@@ -23,8 +23,8 @@ func TestFIFOCoverDoesNotBlock(t *testing.T) {
 	}
 	done := make(chan bool, 1)
 	go func() {
-		_, ok := findDirCover([]string{music}, song, t.TempDir(), "al-1")
-		done <- ok
+		name, _ := findDirCover([]string{music}, song, t.TempDir(), "al-1")
+		done <- name != ""
 	}()
 	select {
 	case ok := <-done:

@@ -68,7 +68,7 @@ make no Last.fm or other external lookups.
 
 **Lyrics**
 - `getLyrics` (the one song with this artist and title, ignoring case; see *Deviations*)
-- `getLyricsBySongId` (OpenSubsonic extension songLyrics, version 1: unsynchronised lines only)
+- `getLyricsBySongId` (OpenSubsonic extension songLyrics, version 1: synced with a start per line for LRC text, otherwise unsynchronised)
 
 **Similar and top songs**
 - `getSimilarSongs`, `getSimilarSongs2`: songs whose BPM is within 3 % of the seed song's, nearest first; empty when the seed has no BPM (see *Deviations*)
@@ -165,7 +165,7 @@ These follow the decisions in the issues and differ from the endpoint pages.
 - `getTopSongs` requires `artist`. The `id` form of the `topSongsByArtistId` extension is not implemented, and songs never played are left out instead of falling back to search order.
 - `playerId` in `updateNowPlaying` and `getNowPlaying` is sent back as a string.
 - `getLyrics` answers without a value when two or more songs share the artist and title, or when the one song has no lyrics. Lyrics are not searched by any other key.
-- `getLyricsBySongId` reports every lyrics text as unsynchronised, including LRC text with timestamps, and always gives the language as `und`, since the tags are read for their text only.
+- `getLyricsBySongId` always gives the language as `und`, and applies the offset of LRC text to the start times instead of sending it.
 - `getAlbumList2` and `getAlbumList` answer error 10 for an unknown `type`. Earlier versions listed albums alphabetically instead.
 - `getUser` reports `adminRole: true` for a librarian. A librarian may read another account with `username`; anyone else gets error 50 for an account not their own (#190).
 - Playlists report `public: false`: they are read by their owner only, and there is no sharing (#190).

@@ -37,3 +37,8 @@ func addColumn(tx *sql.Tx, table, column string) error {
 	_, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + column)
 	return err
 }
+
+// migrateSidecars (#264, #272) records the cover and lyrics files beside a song
+// it was read with. Unknown (NULL) makes the next scan read the songs that have
+// such files once more.
+func migrateSidecars(tx *sql.Tx) error { return addColumn(tx, "songs", "sidecars TEXT") }

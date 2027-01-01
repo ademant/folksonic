@@ -186,7 +186,7 @@ func TestOpenContained(t *testing.T) {
 	// A cover.jpg linking outside is not copied.
 	mustSymlink(t, secret, filepath.Join(music, "cover.jpg"))
 	covers := t.TempDir()
-	if name, ok := findDirCover(roots, song, covers, "al-1"); ok {
+	if name, _ := findDirCover(roots, song, covers, "al-1"); name != "" {
 		t.Fatalf("copied a cover that links outside: %s", name)
 	}
 }

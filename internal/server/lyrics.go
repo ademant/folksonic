@@ -5,7 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"strings"
+
+	"github.com/tsirysndr/tinysonic/internal/lyrics"
 )
 
 // repoSongLyrics reads the stored lyrics of one song.
@@ -49,21 +50,25 @@ func repoLyricsByArtistTitle(ctx context.Context, db *sql.DB, artist, title stri
 	return texts[0].String, true, nil
 }
 
-// lyricsLines splits lyrics into the lines of a structuredLyrics entry. Line
-// ends are normalised; empty lines are kept, so the stanzas stay apart.
-func lyricsLines(text string) []J {
-	parts := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	out := make([]J, 0, len(parts))
-	for _, p := range parts {
-		out = append(out, J{"value": p})
+// lyricsLines are the lines of a structuredLyrics entry, with their times in
+// milliseconds when the text is in LRC format (#272). Empty lines are kept, so
+// the stanzas stay apart.
+func lyricsLines(text string) (out []J, synced bool) {
+	lines, synced := lyrics.Parse(text)
+	for _, l := range lines {
+		j := J{"value": l.Text}
+		if synced {
+			j["start"] = l.StartMs
+		}
+		out = append(out, j)
 	}
-	return out
+	return out, synced
 }
 
-// GetLyricsBySongId returns the lyrics stored for a song as one unsynchronised
-// structuredLyrics entry (OpenSubsonic songLyrics, #142). Synced text is
-// reported as unsynchronised, and the language is always "und". A song without
-// lyrics gets an empty list.
+// GetLyricsBySongId returns the lyrics stored for a song as one
+// structuredLyrics entry (OpenSubsonic songLyrics, #142), synced when they are
+// timed (#272). The language is always "und". A song without lyrics gets an
+// empty list.
 func (s *State) GetLyricsBySongId(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuth(w, r) {
 		return
@@ -90,12 +95,13 @@ func (s *State) GetLyricsBySongId(w http.ResponseWriter, r *http.Request) {
 	}
 	structured := []J{}
 	if ok {
+		lines, synced := lyricsLines(text)
 		structured = append(structured, J{
 			"displayArtist": song.Artist,
 			"displayTitle":  song.Title,
 			"lang":          "und",
-			"synced":        false,
-			"line":          lyricsLines(text),
+			"synced":        synced,
+			"line":          lines,
 		})
 	}
 	writeOK(w, J{"lyricsList": J{"structuredLyrics": structured}})
@@ -116,7 +122,7 @@ func (s *State) GetLyrics(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ok {
-			out["value"] = text
+			out["value"] = lyrics.Plain(text)
 		}
 	}
 	writeOK(w, J{"lyrics": out})

@@ -1,7 +1,6 @@
 package scanner
 
 import (
-	"bufio"
 	"bytes"
 	"database/sql"
 	"errors"
@@ -110,6 +109,7 @@ type indexer struct {
 	songTags  []string
 	progress  *Progress
 	retags    retagLog
+	folders   map[string]folderFiles // set during a scan, see folder
 
 	mu     sync.Mutex
 	hashes map[string]string // music hashes calculated for moves, by path
@@ -155,6 +155,7 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 		}
 	}
 	ix := newIndexer(pool, roots, coversDir, songTags, progress)
+	ix.folders = map[string]folderFiles{}
 	// Before any file is read as a new song: it may be one that was moved.
 	if err := ix.relocateMoved(paths, completeRoots, unreadRoots, confirmed); err != nil {
 		return stats, fmt.Errorf("looking for moved files: %w", err)
@@ -315,6 +316,7 @@ type extracted struct {
 	Suffix        string
 	ContentType   string
 	CoverFilename sql.NullString
+	CoverFailed   bool // there is a cover, but it could not be stored
 	Tags          sql.NullString
 	TrackMBID     sql.NullString
 	AlbumMBID     sql.NullString
@@ -344,22 +346,25 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 
 	var oldID string
 	var oldMtime, oldSize, oldMtimeMs, oldCtime sql.NullInt64
-	var oldHash sql.NullString
-	err = pool.QueryRow("SELECT id, mtime, file_size, file_mtime_ms, file_ctime_ns, music_hash FROM songs WHERE path = ?", path).
-		Scan(&oldID, &oldMtime, &oldSize, &oldMtimeMs, &oldCtime, &oldHash)
+	var oldHash, oldSidecars sql.NullString
+	sidecars := ix.folder(filepath.Dir(path)).stamp(path)
+	err = pool.QueryRow("SELECT id, mtime, file_size, file_mtime_ms, file_ctime_ns, music_hash, sidecars FROM songs WHERE path = ?", path).
+		Scan(&oldID, &oldMtime, &oldSize, &oldMtimeMs, &oldCtime, &oldHash, &oldSidecars)
 	sameFile := oldSize.Valid && oldMtimeMs.Valid && oldSize.Int64 == filesize && oldMtimeMs.Int64 == mtimeMs
 	switch {
 	case err == nil:
 		// Unchanged only if the second-level mtime, and the size, millisecond
 		// mtime and ctime where they are recorded, all match: a same-size
 		// rewrite within the same second is still read again (#198), and so is
-		// an edit by a program that restores the mtime (#283).
+		// an edit by a program that restores the mtime (#283). The cover and
+		// lyrics files beside it must be the same ones (#264, #272).
 		if oldMtime.Valid && oldMtime.Int64 == mtime &&
 			(!oldSize.Valid || oldSize.Int64 == filesize) &&
 			(!oldMtimeMs.Valid || oldMtimeMs.Int64 == mtimeMs) &&
-			(!oldCtime.Valid || !ctime.Valid || oldCtime.Int64 == ctime.Int64) {
-			if ctime.Valid && !oldCtime.Valid {
-				if _, err := pool.Exec("UPDATE songs SET file_ctime_ns = ? WHERE id = ? AND path = ?", ctime, oldID, path); err != nil {
+			(!oldCtime.Valid || !ctime.Valid || oldCtime.Int64 == ctime.Int64) &&
+			oldSidecars.String == sidecars {
+			if ctime.Valid && !oldCtime.Valid || !oldSidecars.Valid {
+				if _, err := pool.Exec("UPDATE songs SET file_ctime_ns = ?, sidecars = ? WHERE id = ? AND path = ?", ctime, sidecars, oldID, path); err != nil {
 					return 0, "", err
 				}
 			}
@@ -462,7 +467,12 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 	}
 
 	var songID, oldAlbumID, oldArtistID string
-	err = tx.QueryRow("SELECT id, album_id, artist_id FROM songs WHERE path = ?", path).Scan(&songID, &oldAlbumID, &oldArtistID)
+	var oldCover sql.NullString
+	err = tx.QueryRow("SELECT id, album_id, artist_id, cover_art FROM songs WHERE path = ?", path).
+		Scan(&songID, &oldAlbumID, &oldArtistID, &oldCover)
+	if ex.CoverFailed && oldAlbumID == albumID {
+		ex.CoverFilename = oldCover
+	}
 	existed := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
 		songID, err = freeSongID(tx, path)
@@ -488,8 +498,8 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		   (id, path, title, artist, artist_id, album, album_id, genre, track_number,
 		    disc_number, year, duration_ms, bitrate, filesize, suffix, content_type, cover_art, mtime, mbid, tags, created_at,
 		    rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak, rg_base_gain, meter,
-		    bpm, bpm_source, bpm_at, file_size, file_mtime_ms, music_hash, file_ctime_ns)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		    bpm, bpm_source, bpm_at, file_size, file_mtime_ms, music_hash, file_ctime_ns, sidecars)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   path = excluded.path,
 		   title = excluded.title,
@@ -506,7 +516,7 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		   filesize = excluded.filesize,
 		   suffix = excluded.suffix,
 		   content_type = excluded.content_type,
-		   cover_art = COALESCE(excluded.cover_art, songs.cover_art),
+		   cover_art = excluded.cover_art,
 		   mtime = excluded.mtime,
 		   mbid = COALESCE(excluded.mbid, songs.mbid),
 		   tags = excluded.tags,
@@ -521,36 +531,44 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 		   file_mtime_ms = excluded.file_mtime_ms,
 		   music_hash = excluded.music_hash,
 		   file_ctime_ns = excluded.file_ctime_ns,
+		   sidecars = excluded.sidecars,
 		   -- A BPM from an assigned analysis tool (bpm_source is the tool's
-		   -- name) is kept while the audio is unchanged (?35 is 1 when it
+		   -- name) is kept while the audio is unchanged (?36 is 1 when it
 		   -- changed); the tool runs again otherwise. Apart from that a BPM tag
 		   -- always wins. A calculated BPM survives a re-read while the audio or
 		   -- at least its length is unchanged (tag edits, forced re-reads, also
 		   -- one that corrects the length, #274), and is cleared when the
 		   -- recording changed.
-		   bpm = CASE WHEN ?35 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
+		   bpm = CASE WHEN ?36 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm
 		              WHEN excluded.bpm IS NOT NULL THEN excluded.bpm
-		              WHEN songs.bpm_source = 'calc' AND (?35 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
-		   bpm_source = CASE WHEN ?35 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
+		              WHEN songs.bpm_source = 'calc' AND (?36 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm END,
+		   bpm_source = CASE WHEN ?36 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_source
 		              WHEN excluded.bpm IS NOT NULL THEN 'tag'
-		              WHEN songs.bpm_source = 'calc' AND (?35 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
-		   bpm_confidence = CASE WHEN ?35 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
+		              WHEN songs.bpm_source = 'calc' AND (?36 = 0 OR songs.duration_ms = excluded.duration_ms) THEN 'calc' END,
+		   bpm_confidence = CASE WHEN ?36 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_confidence
 		              WHEN excluded.bpm IS NULL AND songs.bpm_source = 'calc'
-		              AND (?35 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
-		   bpm_at = CASE WHEN ?35 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
+		              AND (?36 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_confidence END,
+		   bpm_at = CASE WHEN ?36 = 0 AND songs.bpm_source NOT IN ('tag', 'calc') THEN songs.bpm_at
 		              WHEN excluded.bpm IS NOT NULL THEN
 		                   CASE WHEN songs.bpm_source = 'tag' AND songs.bpm = excluded.bpm THEN songs.bpm_at ELSE excluded.bpm_at END
-		              WHEN songs.bpm_source = 'calc' AND (?35 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
+		              WHEN songs.bpm_source = 'calc' AND (?36 = 0 OR songs.duration_ms = excluded.duration_ms) THEN songs.bpm_at END`,
 		songID, path, ex.Title, ex.Artist, artistID, ex.Album, albumID,
 		ex.Genre, ex.Track, ex.Disc, yearOpt, ex.DurationMs, ex.Bitrate,
 		filesize, ex.Suffix, ex.ContentType, ex.CoverFilename, mtime, ex.TrackMBID, ex.Tags,
 		now,
 		au.TrackGain, au.AlbumGain, au.TrackPeak, au.AlbumPeak, au.BaseGain, au.Meter,
-		au.BPM, bpmSource, bpmAt, filesize, mtimeMs, hash, ctime, boolInt(audioChanged),
+		au.BPM, bpmSource, bpmAt, filesize, mtimeMs, hash, ctime, sidecars, boolInt(audioChanged),
 	); err != nil {
 		return 0, "", err
 	}
 	if err := storeTagValues(tx, songID, au, existed && audioChanged); err != nil {
+		return 0, "", err
+	}
+	// The album shows an embedded cover of its songs, else a folder cover.
+	if _, err := tx.Exec(`UPDATE albums SET cover_art = c.name FROM (SELECT (SELECT cover_art FROM songs
+		WHERE album_id = ?1 AND cover_art IS NOT NULL
+		ORDER BY cover_art LIKE '%.folder.%', disc_number, track_number, id LIMIT 1) AS name) c
+		WHERE id = ?1 AND cover_art IS NOT c.name`, albumID); err != nil {
 		return 0, "", err
 	}
 	if err := storeLyrics(tx, songID, ex.Lyrics); err != nil {
@@ -648,6 +666,7 @@ func extractMetadata(roots []string, path string, filesize int64, coversDir stri
 		ex.Tags = encodeSongTags(songTagValues(path, suffix, meta, allowMap(songTags)))
 	}
 	ex.Audio = readAudioTags(path, suffix, meta)
+	ex.Lyrics = chooseLyrics(ex.Lyrics, fileLyrics(roots, path))
 
 	info := audioinfo.Probe(path, suffix, filesize)
 	ex.DurationMs = info.DurationMs
@@ -662,15 +681,18 @@ func extractMetadata(roots []string, path string, filesize int64, coversDir stri
 
 	if terr == nil {
 		if pic := m.Picture(); pic != nil && len(pic.Data) > 0 {
-			if name, err := savePicture(coversDir, albumKey, pic); err == nil {
+			name, err := savePicture(coversDir, albumKey, pic)
+			if err == nil {
 				ex.CoverFilename = sql.NullString{String: name, Valid: true}
+			} else if !errors.Is(err, errNotImage) {
+				logging.Warnf("scan %s: embedded cover: %v", path, err)
+				ex.CoverFailed = true
 			}
 		}
 	}
-	if !ex.CoverFilename.Valid {
-		if name, ok := findDirCover(roots, path, coversDir, albumKey); ok {
-			ex.CoverFilename = sql.NullString{String: name, Valid: true}
-		}
+	if !ex.CoverFilename.Valid && !ex.CoverFailed {
+		ex.CoverFilename.String, ex.CoverFailed = findDirCover(roots, path, coversDir, albumKey)
+		ex.CoverFilename.Valid = ex.CoverFilename.String != ""
 	}
 	return ex, nil
 }
@@ -741,57 +763,6 @@ func writeCover(dst string, r io.Reader) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), dst)
-}
-
-var coverCandidates = []string{
-	"cover.jpg", "cover.jpeg", "cover.png",
-	"folder.jpg", "folder.jpeg", "folder.png",
-	"front.jpg", "front.png",
-	"album.jpg", "album.png",
-}
-
-// findDirCover copies a cover image from the song's folder. It is opened
-// through the music folder's os.Root, so a cover.jpg linking outside it is
-// ignored (#177).
-func findDirCover(roots []string, audioPath, coversDir, albumKey string) (string, bool) {
-	dir := filepath.Dir(audioPath)
-	for _, cand := range coverCandidates {
-		p := filepath.Join(dir, cand)
-		// Regular files only: a FIFO named cover.jpg would block the scan
-		// on open (#198). An in-folder symlink to a regular file is fine.
-		st, err := os.Stat(p)
-		if err != nil || !st.Mode().IsRegular() || st.Size() > maxCoverBytes {
-			continue
-		}
-		if filename, err := copyCover(roots, p, coversDir, albumKey); err == nil {
-			return filename, true
-		}
-	}
-	return "", false
-}
-
-// copyCover copies a folder cover into coversDir, named for its real image
-// format, through OpenContained (#177) and writeCover (#198).
-func copyCover(roots []string, src, coversDir, albumKey string) (string, error) {
-	in, err := OpenContained(roots, src)
-	if err != nil {
-		return "", err
-	}
-	defer in.Close()
-	if st, err := in.Stat(); err != nil || !st.Mode().IsRegular() {
-		return "", errNotImage
-	}
-	br := bufio.NewReader(in)
-	head, _ := br.Peek(12)
-	ext, ok := imageExt(head)
-	if !ok {
-		return "", errNotImage
-	}
-	filename := albumKey + "." + ext
-	if err := writeCover(filepath.Join(coversDir, filename), br); err != nil {
-		return "", err
-	}
-	return filename, nil
 }
 
 func fileStem(path string) string {
