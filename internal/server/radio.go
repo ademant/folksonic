@@ -6,15 +6,12 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"math"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	mrand "math/rand/v2"
 
 	"github.com/tsirysndr/tinysonic/internal/models"
 )
@@ -64,7 +61,10 @@ type radioSession struct {
 	fromYear, toYear  *int64
 	genre             string
 	seen              map[string]struct{}
-	used              time.Time
+	// recent are the last songs handed out, oldest first, for the rules that
+	// spread albums and artists (#291).
+	recent []radioPicked
+	used   time.Time
 }
 
 // radioStore holds the open sessions. The zero value is ready.
@@ -215,8 +215,9 @@ func (s *State) configuredSongTag(name string) bool {
 }
 
 // GetRadioSongs returns the next count songs of a radio. Songs come in random
-// order, weighted by the caller's recent skips (#250), and none repeats until
-// the pool has no unseen song left; then the pool starts again.
+// order, weighted by the caller's recent skips (#250) and spread over albums and
+// artists (#291), and none repeats until the pool has no unseen song left; then
+// the pool starts again.
 func (s *State) GetRadioSongs(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.requireCaller(w, r)
 	if !ok {
@@ -254,29 +255,6 @@ func (s *State) GetRadioSongs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, J{"radioSongs": J{"song": s.songsJSON(picked, plays)}})
-}
-
-// radioNext picks up to count unseen songs for sess and records them as seen.
-// An empty unseen pool starts the pool again once.
-func (s *State) radioNext(ctx context.Context, sess *radioSession, count int, now time.Time) ([]models.Song, error) {
-	candidates, err := s.radioCandidates(ctx, sess, now)
-	if err != nil {
-		return nil, err
-	}
-	if len(candidates) == 0 && len(sess.seen) > 0 {
-		sess.seen = map[string]struct{}{}
-		if candidates, err = s.radioCandidates(ctx, sess, now); err != nil {
-			return nil, err
-		}
-	}
-	picked, err := s.radioPick(ctx, sess.userID, candidates, count, now)
-	if err != nil {
-		return nil, err
-	}
-	for _, sg := range picked {
-		sess.seen[sg.ID] = struct{}{}
-	}
-	return picked, nil
 }
 
 // radioCandidates reads up to radioSample unseen songs of the session's pool,
@@ -339,48 +317,6 @@ func (s *State) radioCandidates(ctx context.Context, sess *radioSession, now tim
 	q := "SELECT " + songCols + " FROM " + from + " WHERE " + strings.Join(where, " AND ") +
 		" ORDER BY " + order + " LIMIT ?"
 	return queryManySongs(ctx, s.Pool, q, args...)
-}
-
-// radioPick takes count songs of candidates by weight: a song's chance grows
-// with its weight from skipWeight, so often-skipped songs are drawn seldom. It
-// uses the exponential race: each song gets E/w with E exponential, and the
-// smallest keys win.
-func (s *State) radioPick(ctx context.Context, userID int64, candidates []models.Song, count int, now time.Time) ([]models.Song, error) {
-	if len(candidates) <= count {
-		return candidates, nil
-	}
-	ids := make([]any, 0, len(candidates))
-	for _, sg := range candidates {
-		ids = append(ids, sg.ID)
-	}
-	since := now.Add(-skipWindow).UnixMilli()
-	plays, err := repoWindowPlayTotals(ctx, s.Pool, userID, ids, since)
-	if err != nil {
-		return nil, err
-	}
-	skips, err := repoWindowSkipTotals(ctx, s.Pool, userID, ids, since)
-	if err != nil {
-		return nil, err
-	}
-	type keyed struct {
-		song models.Song
-		key  float64
-	}
-	keys := make([]keyed, 0, len(candidates))
-	for _, sg := range candidates {
-		w := skipWeight(skips[sg.ID], plays[sg.ID])
-		u := mrand.Float64()
-		if u == 0 {
-			u = math.SmallestNonzeroFloat64
-		}
-		keys = append(keys, keyed{song: sg, key: -math.Log(u) / w})
-	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].key < keys[j].key })
-	out := make([]models.Song, 0, count)
-	for _, k := range keys[:count] {
-		out = append(out, k.song)
-	}
-	return out, nil
 }
 
 // repoWindowSkipTotals counts the skips of ids for one user since sinceMs.

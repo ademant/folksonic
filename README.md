@@ -913,7 +913,11 @@ under F); names themselves are unchanged.
 radio sessions (`startRadio`, `getRadioSongs`, extension `tinysonicRadio`) draw
 songs from the whole library, the starred songs, the least played, songs near a
 seed's tempo or a `song_tags` value; a song does not repeat until the pool is used
-up, and songs skipped often come up less (#246, #250). The
+up, and songs skipped often come up less (#246, #250). `lessPlayed` strongly
+prefers what the caller played least and longest ago (#290). Every radio avoids
+two songs in a row from one album or artist, takes at most 2 songs of an album in
+10, and holds back what the caller played or skipped within the last hour; it
+gives these preferences up, one by one, rather than run out of songs (#291). The
 `getAlbumList2` types `frequent` and `recent` use the caller's own plays,
 `byYear` and `byGenre` filter albums, `starred` lists the caller's starred
 albums (newest star first) and `highest` the albums with songs the caller

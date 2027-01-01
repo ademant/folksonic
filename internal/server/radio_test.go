@@ -58,7 +58,8 @@ func TestRadioRandomNoRepeatsUntilPoolUsed(t *testing.T) {
 	s := pagingFixture(t)
 	id := radioStart(t, s, url.Values{"type": {"random"}})
 	seen := map[string]bool{}
-	for _, count := range []string{"2", "2", "2"} {
+	// The third batch holds the fifth song and the first of the next round (#291).
+	for _, count := range []string{"2", "2", "1"} {
 		for _, sid := range radioNextIDs(t, s, id, count) {
 			if seen[sid] {
 				t.Fatalf("song %s repeated before the pool was used up", sid)
@@ -144,7 +145,7 @@ func TestRadioSkippedSongIsDrawnSeldom(t *testing.T) {
 	admin := userIDOf(t, s, "admin")
 	now := time.Now()
 	for i := range 10 {
-		if err := repoRecordSkip(context.Background(), s.Pool, admin, "so-1", now.Add(-time.Duration(i+1)*time.Hour).UnixMilli()); err != nil {
+		if err := repoRecordSkip(context.Background(), s.Pool, admin, "so-1", now.Add(-time.Duration(i+2)*time.Hour).UnixMilli()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -154,7 +155,7 @@ func TestRadioSkippedSongIsDrawnSeldom(t *testing.T) {
 	}
 	picks := map[string]int{}
 	for range 400 {
-		one, err := s.radioPick(context.Background(), admin, candidates, 1, now)
+		one, err := s.radioPick(context.Background(), &radioSession{userID: admin}, candidates, 1, now)
 		if err != nil {
 			t.Fatal(err)
 		}
