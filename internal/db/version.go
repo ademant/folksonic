@@ -43,6 +43,7 @@ var migrations = []migration{
 	{"tap pattern with personal song BPM", migrateUserBpmPatterns},
 	{"half-beat steps in tap patterns", migrateUserBpmSteps},
 	{"client-reported skips", migrateSkipEvents},
+	{"play history per user", migratePlayHistory},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio

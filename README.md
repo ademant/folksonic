@@ -598,8 +598,27 @@ play's time; the n-th `time` goes with the n-th `id`. Without it the server
 clock is used. A time more than 5 minutes ahead is stored as now, and one more
 than a year old as one year ago, so plays queued offline keep their time and a
 future time cannot top the recent lists (#185). A retried submission with the
-same time counts once, also when its time was clamped. Retry keys are kept for
-one day; the counts are kept indefinitely.
+same time counts once, however much later it arrives and also when its time was
+clamped.
+
+A request may hold several plays. Songs that are no longer in the library are
+left out and the others are counted, so plays queued offline can always be
+delivered; error 70 is returned only when none of the songs is known (#280).
+
+**What is stored about listeners** (#279): every play gets a row with the user,
+the song, the time, the client's name, and a copy of title, artist, album, genre
+and duration. Rows are kept without a time limit, stay when a song leaves the
+library, and are deleted with the account. No endpoint returns them; they
+give the radio its 90-day skip rate. Two optional parameters of `scrobble` are
+stored with the play (extension `tinysonicPlayDetails`):
+
+- `tinysonicListened`: how long the song was played, in ms, one value per `id`.
+- `tinysonicSource`: where the play came from: `radio`, `playlist`, `album`,
+  `artist`, `search`, `random` or `other`. One value for all songs, or one per
+  `id`.
+
+A missing or invalid value is stored as unknown and never makes the request
+fail.
 
 Song objects carry `playCount` for the caller (0 when there are no plays) and,
 once there is a play, `played` (UTC time of the last play). `submission=false`

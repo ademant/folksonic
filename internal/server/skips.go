@@ -21,16 +21,13 @@ const skipWindow = 90 * 24 * time.Hour
 const skipWeightFloor = 0.1
 
 // skipWeight is the selection weight of a song given its skips inside the
-// window and its all-time plays. The rate is skips / (plays + skips). A song
-// without skips keeps weight 1.
-//
-// Plays are stored as a total and a last time, not per play, so the plays in
-// the window cannot be counted: the rate uses all-time plays.
-func skipWeight(windowSkips, plays int64) float64 {
+// window and its plays inside the same window, from the play history (#279).
+// The rate is skips / (plays + skips). A song without skips keeps weight 1.
+func skipWeight(windowSkips, windowPlays int64) float64 {
 	if windowSkips <= 0 {
 		return 1
 	}
-	rate := float64(windowSkips) / float64(plays+windowSkips)
+	rate := float64(windowSkips) / float64(windowPlays+windowSkips)
 	return max(1-rate, skipWeightFloor)
 }
 
