@@ -97,6 +97,12 @@ things follow:
   `genres` all of them, and a song is found under each. Values are never split at
   `/`, `;` or `&`. `getArtists` lists the artists that albums are by; an artist
   without one shows the albums they appear on (#263).
+- **Search** ignores accents, and finds names in Cyrillic and Greek and letters such as
+  ß, æ, ø and ł by their Latin spelling: `kino` finds Кино, `strauss` finds Strauß
+  (#266).
+- **Several music folders** can be browsed one by one: `getMusicFolders` lists them
+  and `musicFolderId` limits lists and search to one. This is a filter, not access
+  control (#267).
 - Stable IDs with SHA-256 (32 hex characters): `ar-…` derived from the name,
   `so-…` from the path at which a song was first found, `al-…` from the album's
   artist and title when it was first found. Songs and albums keep their ID when
@@ -242,6 +248,7 @@ Configuration is checked at startup:
 | `song_tags`          | File tags exposed on songs, such as `["DANCE", "USE"]`. Only these names are read. Each song then carries `tinysonicTags`, and the `tinysonicSongTags` extension is advertised. Default empty. |
 | `scan_exclude`       | Files and folders left out of the library, as glob patterns such as `["samples", "x/live", "*-demo.*"]`. See [Leaving files out](#leaving-files-out). Default empty. |
 | `scan_hidden`        | Index files and folders whose name starts with a dot. Default `false`. |
+| `music_dir_names`    | Names clients show for the music folders, as a table at the end of the file: `[music_dir_names]` with lines such as `"/mnt/nas/albums" = "Albums"`. Without one, a folder is named after its directory. A folder keeps its ID when `music_dirs` is reordered (#267). |
 | `scan_interval`      | Scan again this long after the last scan ended, such as `"6h"`; at least `"5m"`. For music on a network drive, whose changes the file watcher does not see. A scan or analysis job that runs is waited for. Default `"0"`: only at startup, on request and through the watcher (#275). |
 | `ffmpeg_path`        | ffmpeg binary for BPM calculation and the `ffmpeg` analysis tool. Default: `ffmpeg` on `PATH`. Without ffmpeg, BPM calculation is unavailable and everything else works. |
 | `[analysis]` table   | Assigns analysis features (`bpm`, `beats`, `key`, `loudness`, `silence`, `waveform`, `fingerprint`, `onsets`, `rhythm`, `spectral`) to tools, with `[analysis.tools.<name>]` entries (`command`, `timeout`). Without the table, only BPM is calculated, by hand from the library page. See [Track analysis](#track-analysis). |

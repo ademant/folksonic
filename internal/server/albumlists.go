@@ -143,6 +143,12 @@ func (s *State) albumList(w http.ResponseWriter, r *http.Request, wrap string) {
 		writeError(w, 10, string(bp))
 		return
 	}
+	if f := folderParam(r); f != nil {
+		if q.where == "" {
+			q.where = " WHERE 1=1"
+		}
+		q.where += f.albums("a.id")
+	}
 	ctx := r.Context()
 	total, err := repoAlbumListCount(ctx, s.Pool, q)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,9 @@ import (
 type Config struct {
 	// MusicDirs are the library roots, scanned and watched recursively.
 	MusicDirs []string `toml:"music_dirs"`
+	// MusicDirNames are the names clients show for the folders, by path as in
+	// music_dirs. Others are named after their directory.
+	MusicDirNames map[string]string `toml:"music_dir_names"`
 	// MusicDir is the older single-directory key. It is kept as an alias and
 	// folded into MusicDirs by Load; setting both keys is an error.
 	MusicDir     string `toml:"music_dir"`
@@ -299,6 +303,17 @@ func Load(path string) (*Config, error) {
 		c.Site.ImpressumFile = resolveAll(base, []string{c.Site.ImpressumFile})[0]
 	}
 	c.MusicDirs = uniqueDirs(resolveAll(base, c.MusicDirs))
+	names := map[string]string{}
+	for d, name := range c.MusicDirNames {
+		abs := filepath.Clean(resolve(base, d))
+		if name = strings.TrimSpace(name); name == "" || !slices.Contains(c.MusicDirs, abs) {
+			// Not an error: the folder may just have been removed.
+			c.Warnings = append(c.Warnings, fmt.Sprintf("music_dir_names: %s has no name or is not in music_dirs", d))
+			continue
+		}
+		names[abs] = name
+	}
+	c.MusicDirNames = names
 	for _, d := range c.MusicDirs {
 		// A missing directory is not fatal: the rest of the library keeps
 		// working, and its songs are not pruned while it is unavailable.
@@ -317,6 +332,21 @@ func Load(path string) (*Config, error) {
 			path, info.Mode().Perm(), path))
 	}
 	return c, nil
+}
+
+// MusicDirName is the name to show for the music folder dir: the configured one,
+// else that of the directory, with its parent when two folders share it.
+func (c *Config) MusicDirName(dir string) string {
+	if n := c.MusicDirNames[dir]; n != "" {
+		return n
+	}
+	name := filepath.Base(dir)
+	for _, o := range c.MusicDirs {
+		if o != dir && filepath.Base(o) == name {
+			return filepath.Join(filepath.Base(filepath.Dir(dir)), name)
+		}
+	}
+	return name
 }
 
 // MinScanInterval is the shortest scan_interval allowed.

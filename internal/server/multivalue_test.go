@@ -104,7 +104,7 @@ func TestArtistAppearsOn(t *testing.T) {
 		if a["albumCount"] != float64(len(got)) {
 			t.Errorf("%s: albumCount %v, albums %v", id, a["albumCount"], got)
 		}
-		counts, err := repoAlbumCountsByArtist(t.Context(), s.Pool, []string{id})
+		counts, err := repoAlbumCountsByArtist(t.Context(), s.Pool, []string{id}, nil)
 		if err != nil || counts[id] != int64(len(got)) {
 			t.Errorf("%s: count %d %v, albums %v", id, counts[id], err, got)
 		}

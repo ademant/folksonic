@@ -49,6 +49,8 @@ var migrations = []migration{
 	{"cover and lyrics files beside songs", migrateSidecars},
 	{"look for videos among the songs", migrateVideos},
 	{"several artists and genres per song, albums without the year", migrateAlbums},
+	{"Latin spellings for the search", migrateSearchLatin},
+	{"music folders with stable IDs", migrateMusicFolders},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio

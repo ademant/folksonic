@@ -252,3 +252,21 @@ func TestSongTagsRejectsBadNames(t *testing.T) {
 		}
 	}
 }
+
+func TestMusicDirNames(t *testing.T) {
+	body := "music_dirs = [\"/m/one/music\", \"/m/two/music\", \"/m/folk\", \"rel\"]\n[music_dir_names]\n\"/m/folk/\" = \"Folk & Bal\"\nrel = \"Here\"\n\"/gone\" = \"Gone\"\n"
+	c, err := Load(writeConfig(t, t.TempDir(), body, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range c.MusicDirs {
+		got = append(got, c.MusicDirName(d))
+	}
+	if s := strings.Join(got, ","); s != "one/music,two/music,Folk & Bal,Here" {
+		t.Errorf("names: %s", s)
+	}
+	if !strings.Contains(strings.Join(c.Warnings, "\n"), "/gone") {
+		t.Error("no warning for a name without a folder")
+	}
+}

@@ -11,15 +11,16 @@ import (
 	"unicode"
 
 	"github.com/tsirysndr/tinysonic/internal/models"
+	"github.com/tsirysndr/tinysonic/internal/translit"
 )
 
 // ── Artists ──────────────────────────────────────────────────────────────────
 
 // repoAlbumArtists returns the artists that albums are by. Those who appear only
 // on albums of others are not listed (#263).
-func repoAlbumArtists(ctx context.Context, db *sql.DB) ([]models.Artist, error) {
+func repoAlbumArtists(ctx context.Context, db *sql.DB, folder *folderFilter) ([]models.Artist, error) {
 	rows, err := db.QueryContext(ctx,
-		"SELECT id, name, mbid FROM artists a WHERE EXISTS (SELECT 1 FROM album_artists WHERE artist_id = a.id) "+
+		"SELECT id, name, mbid FROM artists a WHERE EXISTS (SELECT 1 FROM album_artists l WHERE l.artist_id = a.id"+folder.albums("l.album_id")+") "+
 			"ORDER BY name COLLATE NOCASE, id")
 	if err != nil {
 		return nil, err
@@ -58,7 +59,7 @@ func artistAlbums(id string) string {
 
 // repoAlbumCountsByArtist counts the albums of the given artists only, so a
 // page of the artist index does not count the whole library (#200).
-func repoAlbumCountsByArtist(ctx context.Context, db *sql.DB, ids []string) (map[string]int64, error) {
+func repoAlbumCountsByArtist(ctx context.Context, db *sql.DB, ids []string, folder *folderFilter) (map[string]int64, error) {
 	out := make(map[string]int64, len(ids))
 	if len(ids) == 0 {
 		return out, nil
@@ -68,7 +69,7 @@ func repoAlbumCountsByArtist(ctx context.Context, db *sql.DB, ids []string) (map
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx,
-		"SELECT j.value, (SELECT COUNT(*) FROM ("+artistAlbums("j.value")+")) FROM json_each(?) j",
+		"SELECT j.value, (SELECT COUNT(*) FROM ("+artistAlbums("j.value")+") WHERE 1=1"+folder.albums("album_id")+") FROM json_each(?) j",
 		string(b))
 	if err != nil {
 		return nil, err
@@ -205,10 +206,10 @@ func repoFindSong(ctx context.Context, db *sql.DB, id string) (*models.Song, err
 	return &s, nil
 }
 
-func repoRandomSongs(ctx context.Context, db *sql.DB, size int64, fromYear, toYear *int64, genre string) ([]models.Song, error) {
+func repoRandomSongs(ctx context.Context, db *sql.DB, size int64, fromYear, toYear *int64, genre string, folder *folderFilter) ([]models.Song, error) {
 	// Only rowids are shuffled (#200): the full song columns, with their
 	// subquery, are read for the size rows picked, not for every song.
-	inner := "SELECT rowid FROM songs WHERE 1=1"
+	inner := "SELECT rowid FROM songs WHERE 1=1" + folder.songs("songs")
 	var args []any
 	if fromYear != nil {
 		inner += " AND year >= ?"
@@ -259,9 +260,9 @@ type genreRow struct {
 	AlbumCount int64
 }
 
-func repoSongsByGenre(ctx context.Context, db *sql.DB, genre string, count, offset int64) ([]models.Song, error) {
+func repoSongsByGenre(ctx context.Context, db *sql.DB, genre string, count, offset int64, folder *folderFilter) ([]models.Song, error) {
 	return queryManySongs(ctx, db,
-		"SELECT "+songCols+" FROM songs s WHERE s.id IN (SELECT song_id FROM song_genres WHERE genre = ?) "+
+		"SELECT "+songCols+" FROM songs s WHERE s.id IN (SELECT song_id FROM song_genres WHERE genre = ?)"+folder.songs("s")+" "+
 			"ORDER BY s.artist COLLATE NOCASE, s.album COLLATE NOCASE, s.track_number, s.id "+
 			"LIMIT ? OFFSET ?", genre, count, offset)
 }
@@ -290,26 +291,34 @@ func queryManySongs(ctx context.Context, db *sql.DB, q string, args ...any) ([]m
 // unicode61 tokenizer ends them, at every character that is no letter, number
 // or combining mark, so "AC/DC" finds what is indexed as "ac" and "dc" (#261).
 // Nothing but those characters reaches the expression, which keeps FTS5
-// operators in the input harmless. Returns "" if no word remains.
+// operators in the input harmless. A word in another script is also looked for
+// in its Latin spelling, which is indexed with every name (#266). Returns "" if no
+// word remains.
 func fts5Match(term string) string {
 	words := strings.FieldsFunc(term, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
 	})
 	clean := make([]string, 0, len(words))
+	and := " "
 	for _, w := range words {
 		// A combining mark on its own is no word to the tokenizer.
 		if strings.ContainsFunc(w, func(r rune) bool { return !unicode.IsMark(r) }) {
-			clean = append(clean, `"`+w+`"*`)
+			term := `"` + w + `"*`
+			if l := translit.Latin(w); l != "" {
+				term = `(` + term + ` OR "` + l + `"*)`
+				and = " AND " // FTS5 needs it beside parentheses
+			}
+			clean = append(clean, term)
 		}
 	}
-	return strings.Join(clean, " ")
+	return strings.Join(clean, and)
 }
 
-func repoSearchArtists(ctx context.Context, db *sql.DB, term string, limit, offset int64) ([]models.Artist, error) {
+func repoSearchArtists(ctx context.Context, db *sql.DB, term string, limit, offset int64, folder *folderFilter) ([]models.Artist, error) {
 	q := fts5Match(term)
 	if q == "" {
 		rows, err := db.QueryContext(ctx,
-			"SELECT id, name, mbid FROM artists ORDER BY name COLLATE NOCASE, id LIMIT ? OFFSET ?",
+			"SELECT id, name, mbid FROM artists a WHERE 1=1"+folder.artists("a.id")+" ORDER BY name COLLATE NOCASE, id LIMIT ? OFFSET ?",
 			limit, offset)
 		if err != nil {
 			return nil, err
@@ -327,7 +336,7 @@ func repoSearchArtists(ctx context.Context, db *sql.DB, term string, limit, offs
 	}
 	rows, err := db.QueryContext(ctx,
 		"SELECT a.id, a.name, a.mbid FROM artists_fts f INNER JOIN artists a ON a.id = f.id "+
-			"WHERE f.artists_fts MATCH ? ORDER BY f.rank LIMIT ? OFFSET ?",
+			"WHERE f.artists_fts MATCH ?"+folder.artists("a.id")+" ORDER BY f.rank LIMIT ? OFFSET ?",
 		q, limit, offset)
 	if err != nil {
 		return nil, err
@@ -344,17 +353,17 @@ func repoSearchArtists(ctx context.Context, db *sql.DB, term string, limit, offs
 	return out, rows.Err()
 }
 
-func repoSearchAlbums(ctx context.Context, db *sql.DB, term string, limit, offset int64) ([]models.Album, error) {
+func repoSearchAlbums(ctx context.Context, db *sql.DB, term string, limit, offset int64, folder *folderFilter) ([]models.Album, error) {
 	q := fts5Match(term)
 	if q == "" {
 		return queryManyAlbums(ctx, db,
-			"SELECT "+albumCols+" FROM albums a ORDER BY a.title COLLATE NOCASE, a.id LIMIT ? OFFSET ?",
+			"SELECT "+albumCols+" FROM albums a WHERE 1=1"+folder.albums("a.id")+" ORDER BY a.title COLLATE NOCASE, a.id LIMIT ? OFFSET ?",
 			limit, offset)
 	}
 	return queryManyAlbums(ctx, db,
 		"SELECT "+albumCols+" "+
 			"FROM albums_fts f INNER JOIN albums a ON a.id = f.id "+
-			"WHERE f.albums_fts MATCH ? ORDER BY f.rank LIMIT ? OFFSET ?",
+			"WHERE f.albums_fts MATCH ?"+folder.albums("a.id")+" ORDER BY f.rank LIMIT ? OFFSET ?",
 		q, limit, offset)
 }
 
@@ -375,17 +384,17 @@ func queryManyAlbums(ctx context.Context, db *sql.DB, q string, args ...any) ([]
 	return out, rows.Err()
 }
 
-func repoSearchSongs(ctx context.Context, db *sql.DB, term string, limit, offset int64) ([]models.Song, error) {
+func repoSearchSongs(ctx context.Context, db *sql.DB, term string, limit, offset int64, folder *folderFilter) ([]models.Song, error) {
 	q := fts5Match(term)
 	if q == "" {
 		return queryManySongs(ctx, db,
-			"SELECT "+songCols+" FROM songs s ORDER BY s.title COLLATE NOCASE, s.id LIMIT ? OFFSET ?",
+			"SELECT "+songCols+" FROM songs s WHERE 1=1"+folder.songs("s")+" ORDER BY s.title COLLATE NOCASE, s.id LIMIT ? OFFSET ?",
 			limit, offset)
 	}
 	return queryManySongs(ctx, db,
 		"SELECT "+songCols+" "+
 			"FROM songs_fts f INNER JOIN songs s ON s.id = f.id "+
-			"WHERE f.songs_fts MATCH ? ORDER BY f.rank LIMIT ? OFFSET ?",
+			"WHERE f.songs_fts MATCH ?"+folder.songs("s")+" ORDER BY f.rank LIMIT ? OFFSET ?",
 		q, limit, offset)
 }
 
@@ -420,10 +429,10 @@ type starredArtist struct {
 // The starred lists are one joined query each, not one lookup per row (#200).
 // Ties in starred_at are broken by id, so the order is stable.
 
-func repoStarredSongs(ctx context.Context, db *sql.DB, userID int64) ([]starredSong, error) {
+func repoStarredSongs(ctx context.Context, db *sql.DB, userID int64, folder *folderFilter) ([]starredSong, error) {
 	rows, err := db.QueryContext(ctx,
 		"SELECT "+songCols+", st.starred_at FROM starred st INNER JOIN songs s ON s.id = st.id "+
-			"WHERE st.user_id = ? ORDER BY st.starred_at DESC, st.id", userID)
+			"WHERE st.user_id = ?"+folder.songs("s")+" ORDER BY st.starred_at DESC, st.id", userID)
 	if err != nil {
 		return nil, err
 	}
@@ -441,10 +450,10 @@ func repoStarredSongs(ctx context.Context, db *sql.DB, userID int64) ([]starredS
 	return out, rows.Err()
 }
 
-func repoStarredAlbums(ctx context.Context, db *sql.DB, userID int64) ([]starredAlbum, error) {
+func repoStarredAlbums(ctx context.Context, db *sql.DB, userID int64, folder *folderFilter) ([]starredAlbum, error) {
 	rows, err := db.QueryContext(ctx,
 		"SELECT "+albumCols+", st.starred_at FROM starred st INNER JOIN albums a ON a.id = st.id "+
-			"WHERE st.user_id = ? ORDER BY st.starred_at DESC, st.id", userID)
+			"WHERE st.user_id = ?"+folder.albums("a.id")+" ORDER BY st.starred_at DESC, st.id", userID)
 	if err != nil {
 		return nil, err
 	}
@@ -462,10 +471,10 @@ func repoStarredAlbums(ctx context.Context, db *sql.DB, userID int64) ([]starred
 	return out, rows.Err()
 }
 
-func repoStarredArtists(ctx context.Context, db *sql.DB, userID int64) ([]starredArtist, error) {
+func repoStarredArtists(ctx context.Context, db *sql.DB, userID int64, folder *folderFilter) ([]starredArtist, error) {
 	rows, err := db.QueryContext(ctx,
 		"SELECT ar.id, ar.name, ar.mbid, st.starred_at FROM starred st INNER JOIN artists ar ON ar.id = st.id "+
-			"WHERE st.user_id = ? ORDER BY st.starred_at DESC, st.id", userID)
+			"WHERE st.user_id = ?"+folder.artists("ar.id")+" ORDER BY st.starred_at DESC, st.id", userID)
 	if err != nil {
 		return nil, err
 	}
@@ -656,8 +665,8 @@ func repoCount(ctx context.Context, db *sql.DB, q string, args ...any) (int, err
 }
 
 // repoCountRandomSongs counts the songs getRandomSongs draws from.
-func repoCountRandomSongs(ctx context.Context, db *sql.DB, fromYear, toYear *int64, genre string) (int, error) {
-	q := "SELECT COUNT(*) FROM songs WHERE 1=1"
+func repoCountRandomSongs(ctx context.Context, db *sql.DB, fromYear, toYear *int64, genre string, folder *folderFilter) (int, error) {
+	q := "SELECT COUNT(*) FROM songs WHERE 1=1" + folder.songs("songs")
 	var args []any
 	if fromYear != nil {
 		q += " AND year >= ?"
@@ -680,16 +689,23 @@ func repoCountRandomSongs(ctx context.Context, db *sql.DB, fromYear, toYear *int
 // the SQL, so it must never come from a caller's input (#188).
 var searchTables = map[string]bool{"artists": true, "albums": true, "songs": true}
 
-func repoCountSearch(ctx context.Context, db *sql.DB, table, term string) (int, error) {
+func repoCountSearch(ctx context.Context, db *sql.DB, table, term string, folder *folderFilter) (int, error) {
 	if !searchTables[table] {
 		return 0, fmt.Errorf("repoCountSearch: unknown table %q", table)
 	}
+	in := folder.songs("t")
+	switch table {
+	case "artists":
+		in = folder.artists("t.id")
+	case "albums":
+		in = folder.albums("t.id")
+	}
 	q := fts5Match(term)
 	if q == "" {
-		return repoCount(ctx, db, "SELECT COUNT(*) FROM "+table)
+		return repoCount(ctx, db, "SELECT COUNT(*) FROM "+table+" t WHERE 1=1"+in)
 	}
 	fts := table + "_fts"
-	return repoCount(ctx, db, "SELECT COUNT(*) FROM "+fts+" WHERE "+fts+" MATCH ?", q)
+	return repoCount(ctx, db, "SELECT COUNT(*) FROM "+fts+" f JOIN "+table+" t ON t.id = f.id WHERE f."+fts+" MATCH ?"+in, q)
 }
 
 // repoLibraryItemExists reports whether id names a song, album or artist,

@@ -126,3 +126,7 @@ covers_dir = "covers"
 # in the URL) are refused with error 42 by default: API keys only (#175).
 # Set true for a client that cannot use an API key.
 # legacy_password_auth = false
+
+# Names that clients show for the music folders; others use the directory name.
+# [music_dir_names]
+# "/path/to/your/music" = "Music"

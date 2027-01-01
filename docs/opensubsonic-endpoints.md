@@ -53,6 +53,7 @@ make no Last.fm or other external lookups.
 - `getOpenSubsonicExtensions` (no sign-in required)
 
 **Library**
+- musicFolderId limits getArtists, getIndexes, getAlbumList, getAlbumList2, getRandomSongs, getSongsByGenre, getStarred, getStarred2, search2 and search3, with their totals, to one folder of getMusicFolders (#267). An unknown id finds nothing. An album with songs in two folders is listed in both and always answered whole.
 - `getArtists`, `getArtist`: the list has the artists that albums are by; an artist without an album of their own is answered with the albums they appear on (#263)
 - `getAlbum`, `getAlbumList`, `getAlbumList2`
 - `getSong`: songs carry artists, albumArtists, genres, displayArtist and displayAlbumArtist, albums carry artists, displayArtist and genres (#265)

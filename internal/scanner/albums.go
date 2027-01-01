@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/tsirysndr/tinysonic/internal/translit"
 )
 
 // Which songs form an album (#271) depends on all songs with its title, not on
@@ -326,12 +328,12 @@ func storeAlbum(tx *sql.Tx, id, key string, songs []*albumSong) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO albums (id, title, artist, artist_id, year, mbid, group_key) VALUES (?, ?, ?, ?, ?, ?, ?)
+	if _, err := tx.Exec(`INSERT INTO albums (id, title, artist, artist_id, year, mbid, group_key, latin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET title = excluded.title, artist = excluded.artist, artist_id = excluded.artist_id,
-		  year = excluded.year, mbid = excluded.mbid, group_key = excluded.group_key
+		  year = excluded.year, mbid = excluded.mbid, group_key = excluded.group_key, latin = excluded.latin
 		WHERE title IS NOT excluded.title OR artist IS NOT excluded.artist OR artist_id IS NOT excluded.artist_id
-		  OR year IS NOT excluded.year OR mbid IS NOT excluded.mbid OR group_key IS NOT excluded.group_key`,
-		id, first.album, first.title, artistIDs[0], year, mbid, key); err != nil {
+		  OR year IS NOT excluded.year OR mbid IS NOT excluded.mbid OR group_key IS NOT excluded.group_key OR latin IS NOT excluded.latin`,
+		id, first.album, first.title, artistIDs[0], year, mbid, key, translit.Index(first.album, first.title)); err != nil {
 		return err
 	}
 	return storeLinks(tx, "album_artists", "album_id", "artist_id", id, artistIDs)
@@ -355,9 +357,9 @@ func storeArtists(tx *sql.Tx, names, mbids []string) ([]string, error) {
 		if i < len(mbids) && mbids[i] != "" {
 			mbid = sql.NullString{String: mbids[i], Valid: true}
 		}
-		if err := tx.QueryRow(`INSERT INTO artists (id, name, name_lower, mbid) VALUES (?, ?, ?, ?)
-			ON CONFLICT(name_lower) DO UPDATE SET name = excluded.name, mbid = COALESCE(excluded.mbid, artists.mbid)
-			RETURNING id`, ArtistID(name), name, strings.ToLower(name), mbid).Scan(&ids[i]); err != nil {
+		if err := tx.QueryRow(`INSERT INTO artists (id, name, name_lower, mbid, latin) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(name_lower) DO UPDATE SET name = excluded.name, latin = excluded.latin, mbid = COALESCE(excluded.mbid, artists.mbid)
+			RETURNING id`, ArtistID(name), name, strings.ToLower(name), mbid, translit.Index(name)).Scan(&ids[i]); err != nil {
 			return nil, err
 		}
 	}

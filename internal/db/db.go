@@ -443,30 +443,13 @@ CREATE INDEX IF NOT EXISTS idx_oidc_identities_user ON oidc_identities(user_id);
 `
 
 func backfillFTS(d *sql.DB) error {
-	pairs := []struct {
-		fts, fill string
-	}{
-		{
-			"SELECT COUNT(*) FROM songs_fts",
-			"INSERT INTO songs_fts (id, title, artist, album, genre) " +
-				"SELECT id, title, artist, album, COALESCE(genre, '') FROM songs",
-		},
-		{
-			"SELECT COUNT(*) FROM albums_fts",
-			"INSERT INTO albums_fts (id, title, artist) SELECT id, title, artist FROM albums",
-		},
-		{
-			"SELECT COUNT(*) FROM artists_fts",
-			"INSERT INTO artists_fts (id, name) SELECT id, name FROM artists",
-		},
-	}
-	for _, p := range pairs {
+	for _, f := range ftsTables {
 		var n int64
-		if err := d.QueryRow(p.fts).Scan(&n); err != nil {
+		if err := d.QueryRow("SELECT COUNT(*) FROM " + f.table + "_fts").Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {
-			if _, err := d.Exec(p.fill); err != nil {
+			if _, err := d.Exec(f.insert() + "SELECT " + f.values("") + " FROM " + f.table); err != nil {
 				return err
 			}
 		}
