@@ -1,11 +1,11 @@
 ---
 name: prod-deploy
-description: Deploy tinysonic/folksonic to production at https://cloud.ademant.de/folksonic, which is this machine. Use whenever the user says "deploy", "deploy to prod", "roll out", "update the server", "install the new version", "roll back", or asks to try a new build against the production database, even if they don't name the host. Covers pre-flight checks, testing migrations on a copy of the live database, backup, install, health check, rollback and verification.
+description: Deploy tinysonic/folksonic to production at https://cloud.ademant.de/folksonic, which is the host nextcloud-ubuntu-4gb-hel1-13. Use whenever the user says "deploy", "deploy to prod", "roll out", "update the server", "install the new version", "roll back", or asks to try a new build against the production database, even if they don't name the host. Covers pre-flight checks, testing migrations on a copy of the live database, backup, install, health check, rollback and verification.
 ---
 
 # Deploying to cloud.ademant.de
 
-Production runs on **this machine** (hostname `nextcloud-ubuntu-4gb-hel1-13`), next to Nextcloud and Navidrome. sudo works without a password. Deploy locally with the scripts here, not with `make deploy HOST=…`: its health check waits only 15 s and its rollback restores the binary without the database, which is how a slow migration once left the old binary running on a half-migrated schema.
+Production runs on the host `nextcloud-ubuntu-4gb-hel1-13`, next to Nextcloud and Navidrome. **Check `hostname` first**: the repo is also checked out on development machines, where nothing below works. If this is not the production host, say so and stop. sudo works without a password. Deploy locally with the scripts here, not with `make deploy HOST=…`: its health check waits only 15 s and its rollback restores the binary without the database, which is how a slow migration once left the old binary running on a half-migrated schema.
 
 ## Production layout
 
@@ -28,9 +28,11 @@ Never restart Apache for a tinysonic deploy; if the vhost ever needs editing, ba
 2. **Look for schema changes and new config keys**, because they decide how risky the deploy is:
    ```bash
    git diff <deployed>..HEAD -- internal/db/ | grep "^+" | grep -iE "ALTER|CREATE|DROP|TRIGGER|UPDATE |func migrate"
-   git diff <deployed>..HEAD -- internal/config/config.go | grep "^+.*toml:"
+   git diff <deployed>..HEAD -- internal/config/ | grep "^+.*toml:"
    ```
    A new required config key must be added to `/etc/tinysonic/tinysonic.toml` before installing. Migrations that rewrite every row (e.g. `UPDATE songs …`) can take tens of seconds on this host because each song update also rewrites the FTS index through a trigger.
+
+   Look for changes to what the **first scan** does as well (`git diff <deployed>..HEAD -- internal/scanner/`, and the PR bodies). `copy-instance.sh` runs without a scan and with an empty music folder, so it does not show them. Tell the user before deploying if songs would disappear (with their stars), albums are joined or split, or every file is read again. See *Notes for #301 to #306* below.
 
 3. **Analysis tools and memory.** Before a deploy that enables or changes an analysis tool (`[analysis.tools]`, `bpm`/`beats`/`key`/… assignments), run the tool once on the longest file in the library and measure its peak memory:
    ```bash
@@ -48,7 +50,9 @@ Never restart Apache for a tinysonic deploy; if the vhost ever needs editing, ba
 
 4a. **Check the production config with the new binary.** This is read-only and needs the service user, because the config is `root:tinysonic 0640`:
    ```bash
-   sudo -u tinysonic /usr/local/bin/tinysonic config check -c /etc/tinysonic/tinysonic.toml
+   sudo install -m 0755 dist/tinysonic /usr/local/bin/tinysonic.check   # the service user cannot read the repo
+   (cd / && sudo -u tinysonic /usr/local/bin/tinysonic.check config check -c /etc/tinysonic/tinysonic.toml)
+   sudo rm /usr/local/bin/tinysonic.check
    ```
    It must print `config is valid`. A new required key found here means the config has to be edited before the restart. Plain settings can be changed with `tinysonic config set`; secrets are always edited by hand.
 
@@ -70,6 +74,15 @@ Never restart Apache for a tinysonic deploy; if the vhost ever needs editing, ba
 
 8. **Report** what was deployed (commit), downtime, the backup directory, and anything not verified. Old `backup-*` directories are kept; mention them occasionally so the user can prune.
 
+## Notes for #301 to #306
+
+Remove this section once production runs a build with #306.
+
+- **#301**: the next scan removes songs in hidden folders (name starting with a dot) and MP4 videos, with their stars. Count the files behind a dot beforehand: `sudo find /srv/music -path '*/.*' -type f | wc -l`. To keep them, set `scan_hidden = true`. The old binary does not know that key and would not start with it, so set it right before the deploy and don't restart the service in between.
+- **#302**: the first scan reads every file again, and some albums are joined or split. Expect load on the host until `scan complete`.
+- **#305**: the transcode cache is off unless `cache_max_mb` is set under `[transcoding]`. Then set `cache_dir` to an absolute path under `/var/lib/tinysonic`, the only place the unit may write: a relative path resolves from the config's directory, `/etc/tinysonic`. Check the free disk space first.
+- **#306**: merging duplicates can only be undone from a database backup, and restoring one loses everything users did since.
+
 ## Importing offline analysis results
 
 `tinysonic analysis import` checks every result against the file in `/srv/music`, and the service reads that folder only through `SupplementaryGroups=music` in its drop-in. `sudo -u tinysonic` does **not** pass that group on: the import then reports the files in the artist folders as `unreadable` and stops within the first few dozen lines (#120; before that fix, it silently skipped them as `stale`). Run it with the service's groups, back up first, and dry-run before storing:
@@ -87,6 +100,8 @@ sudo systemctl start tinysonic
 The results file must be readable by `tinysonic` (e.g. in `/srv/music`, group `music`). Report the stored, changed and skipped counts, the `changed values:` line, and the backup directory. Stopping the service keeps the backup consistent; the import itself also works against a running server.
 
 ## Rolling back by hand
+
+An unknown config key stops the start. Take keys that the old binary does not know out of `/etc/tinysonic/tinysonic.toml` first; this also applies when `deploy-local.sh` rolls back by itself.
 
 Only binary and database together are a consistent rollback:
 ```bash

@@ -5,6 +5,8 @@ description: Diagnose problems on the production tinysonic/folksonic server at c
 
 # Diagnosing production
 
+The logs and the database are on the production host (`nextcloud-ubuntu-4gb-hel1-13`). Check `hostname` first; on a development machine none of this exists.
+
 Work from evidence: find the requests in the logs, reconstruct the timeline, then confirm the cause by reproducing it on a copy of the database — not on the live data.
 
 ## Where to look
@@ -36,6 +38,14 @@ Check column names with `pragma table_info(<table>)` first; the schema changes b
 - **Registration flow**: `register/passkey/begin` → `finish` (201 = account created) → `passkey/login/*`.
 
 Build a small table of time / client / request / result for the user. It makes the story obvious and separates server bugs from client behaviour or user error.
+
+## Songs that are missing or changed
+
+In builds with #301 to #306, check these before suspecting a bug:
+
+- **Left out by a scan rule**: `scan_exclude`, hidden files and folders without `scan_hidden`, MP4 files with a video track (listed among the unreadable files as `video file`).
+- **Merged as a duplicate**: the copy is a row of `hidden_songs`, not of `songs`. The library page lists the hidden copies and can show them again. Requests for the old ID answer with the kept song.
+- **Moved**: a song keeps its ID when its file moves, so find it by path in `songs`, never by computing an ID from the path.
 
 ## Confirming a cause
 
