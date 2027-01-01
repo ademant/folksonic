@@ -94,6 +94,8 @@ type State struct {
 	transcodeEnabled bool
 	transcodeFormats []string
 	transcodeSem     chan struct{}
+	// transcodes keeps finished transcodes, nil when the cache is off.
+	transcodes *transcodeCache
 	// trusted lists the reverse proxies whose X-Forwarded-For is believed.
 	trusted []netip.Prefix
 	// httpsRequired refuses plain HTTP on every endpoint; see httpsGate.
@@ -262,6 +264,15 @@ func Start(ctx context.Context, cfg *config.Config, pool *sql.DB, progress *scan
 	s.transcodeEnabled = cfg.Transcoding.Enabled
 	s.transcodeFormats = cfg.Transcoding.Formats
 	s.transcodeSem = make(chan struct{}, transcodeLimit(cfg.Transcoding))
+	if t := cfg.Transcoding; t.Enabled && t.CacheMaxMB > 0 {
+		c, err := newTranscodeCache(ctx, t.CacheDir, int64(t.CacheMaxMB)<<20, s.transcodeSem)
+		if err != nil {
+			// Transcoding works without it.
+			logging.Errorf("transcode cache is off: %v", err)
+		} else {
+			s.transcodes = c
+		}
+	}
 	s.maxStreamsPerUser = cfg.MaxStreamsPerUser
 	for _, p := range cfg.TrustedProxies {
 		if pr, err := config.ParseTrustedProxy(p); err == nil {

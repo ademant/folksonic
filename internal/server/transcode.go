@@ -201,9 +201,13 @@ func (s *State) transcodeFor(r *http.Request, id string) (transcodeSpec, bool) {
 // serveWithFFmpeg serves spec, or its fallback when the original cannot be cut.
 // origType is the content type of the original. It reports false when nothing
 // was sent and the caller should serve the whole original.
-func (s *State) serveWithFFmpeg(w http.ResponseWriter, r *http.Request, f *os.File, spec transcodeSpec, origType, ffmpeg string) bool {
+func (s *State) serveWithFFmpeg(w http.ResponseWriter, r *http.Request, f *os.File, id string, spec transcodeSpec, origType, ffmpeg string) bool {
 	if spec.Muxer != "" {
 		spec.ContentType = origType
+	}
+	// Only whole encodes are kept: a start position is hardly asked for twice.
+	if s.transcodes != nil && spec.Muxer == "" && spec.Offset == 0 && s.serveCached(w, r, f, id, spec, ffmpeg) {
+		return true
 	}
 	if s.serveTranscode(w, r, f, spec, ffmpeg) {
 		return true
@@ -219,14 +223,12 @@ func (s *State) serveWithFFmpeg(w http.ResponseWriter, r *http.Request, f *os.Fi
 // sends nothing and reports false, so the caller can serve something else. A
 // failure later in the stream is only logged.
 func (s *State) serveTranscode(w http.ResponseWriter, r *http.Request, f *os.File, spec transcodeSpec, ffmpeg string) bool {
-	select {
-	case s.transcodeSem <- struct{}{}:
-		defer func() { <-s.transcodeSem }()
-	default:
+	if err := s.takeSlot(); err != nil {
 		w.Header().Set("Retry-After", "5")
 		writeErrorStatus(w, http.StatusServiceUnavailable, 0, "Too many transcodes are running; try again shortly")
 		return true
 	}
+	defer func() { <-s.transcodeSem }()
 	cmd := exec.CommandContext(r.Context(), ffmpeg, ffmpegArgs(spec)...)
 	cmd.ExtraFiles = []*os.File{f}
 	var stderr errorText

@@ -323,6 +323,7 @@ func Load(path string) (*Config, error) {
 	}
 	c.DatabasePath = resolve(base, c.DatabasePath)
 	c.CoversDir = resolve(base, c.CoversDir)
+	c.Transcoding.CacheDir = resolve(base, c.Transcoding.CacheDir)
 
 	// Only a secret in the file makes loose permissions a problem.
 	secret := c.Password != "" || c.OIDC.ClientSecret != ""

@@ -63,7 +63,7 @@ make no Last.fm or other external lookups.
 - `getGenres`, `getSongsByGenre`
 
 **Lists**
-- `getRandomSongs` (filters genre, fromYear and toYear)
+- `getRandomSongs` (filters genre, fromYear and toYear; seed for an order that can be paged, as for the album list type random)
 - `getStarred`, `getStarred2`
 - `getAlbumList2` and `getAlbumList` types: alphabeticalByName, alphabeticalByArtist, newest, random, frequent and recent (the caller's own plays), byYear (fromYear and toYear; reversed when fromYear is greater) and byGenre (genre, case-insensitive). starred (the caller's starred albums, newest star first) and highest (albums with songs the caller rated, by their average rating; setRating rates songs). An unknown type, or a missing fromYear, toYear or genre, gets error 10.
 
@@ -87,7 +87,7 @@ make no Last.fm or other external lookups.
 - `search2`, `search3`
 
 **Playlists**
-- `getPlaylists`, `getPlaylist`, `createPlaylist`, `updatePlaylist`, `deletePlaylist`
+- `getPlaylists`, `getPlaylist`, `createPlaylist`, `updatePlaylist`, `deletePlaylist` (a song is not added twice, see tinysonicSkippedSongs under *Vendor extensions*)
 
 **Starring**
 - `star`, `unstar`
@@ -192,7 +192,8 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 
 | Extension | What it adds |
 |---|---|
-| `tinysonicPaging` v1 | `size` (max 500) / `offset` on every list endpoint and nested list; aliases on `getSongsByGenre`, `search2/3`, `getStarred(2)` (standard parameters win); `X-Total-Count` or `X-Total-Count-Artist`/`-Album`/`-Song` on every response; `HEAD` returns the headers only; stable order with id as tie-breaker. |
+| `tinysonicSkippedSongs` v1 | `createPlaylist` and `updatePlaylist` do not add a song that is in the playlist already, or twice in one call. The answer is `ok` and lists the ids not added in `tinysonicSkippedSongs`; absent when all were added. `createPlaylist` with `playlistId` keeps a song as often as the playlist held it before (#289). |
+| `tinysonicPaging` v1, v2 | Version 2: `seed` (up to 64 characters) on `getRandomSongs` and the album list type `random` gives an order that depends only on the seed, so `offset` works there (#286). `size` (max 500) / `offset` on every list endpoint and nested list; aliases on `getSongsByGenre`, `search2/3`, `getStarred(2)` (standard parameters win); `X-Total-Count` or `X-Total-Count-Artist`/`-Album`/`-Song` on every response; `HEAD` returns the headers only; stable order with id as tie-breaker. |
 | `tinysonicLibraryInfo` v1 | Endpoint `tinysonicLibraryInfo`: `artists`, `albums`, `songs`, `duration`, `lastModified` (last library change). |
 | `tinysonicMinimal` v1 | `Prefer: tinysonic-minimal` removes optional derivable fields. Song: `parent` (kept in folder browsing), `isVideo`, `type`, `coverArt`, `path`, `suffix`. Album: `title`, `coverArt`. Artist: `coverArt`. Response header `Preference-Applied: tinysonic-minimal`; `Vary: Prefer` on all JSON responses. |
 | `tinysonicLibraryChanges` v1 | Endpoint `getLibraryChanges?since=<ms>`: ids of artists, albums, songs, playlists and starred items changed since `since` (`{id, updated}`), and `deleted` tombstones (`{type, id, deleted}`), kept 90 days. `full: true` when `since` is missing or older than the floor, or the library was reset. `size` and `cursor` page one snapshot. Playlists and starred items are per account. `serverTime` lags the clock by 2 s. |

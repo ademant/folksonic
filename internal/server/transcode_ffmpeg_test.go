@@ -38,7 +38,7 @@ func makeAudio(t *testing.T, name, source string, args ...string) (ffmpeg string
 func serveSpec(f *os.File, spec transcodeSpec, origType, ffmpeg string) (*httptest.ResponseRecorder, bool) {
 	s := &State{transcodeSem: make(chan struct{}, 1)}
 	rec := httptest.NewRecorder()
-	done := s.serveWithFFmpeg(rec, httptest.NewRequest(http.MethodGet, "/rest/stream.view", nil), f, spec, origType, ffmpeg)
+	done := s.serveWithFFmpeg(rec, httptest.NewRequest(http.MethodGet, "/rest/stream.view", nil), f, "so-1", spec, origType, ffmpeg)
 	return rec, done
 }
 
