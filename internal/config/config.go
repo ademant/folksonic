@@ -93,6 +93,8 @@ type Config struct {
 	// Analysis assigns the per-track analysis features to tools; see
 	// Analysis.
 	Analysis Analysis `toml:"analysis"`
+	// Transcoding serves a lower bitrate or another format on request (#245).
+	Transcoding Transcoding `toml:"transcoding"`
 
 	// Warnings holds non-fatal problems found while loading, such as a config
 	// file readable by other users. Callers should log them.
@@ -250,6 +252,9 @@ func Load(path string) (*Config, error) {
 		return nil, errors.New("config: analysis_upload_max_mb must be between 1 and 4096")
 	}
 	if err := c.Analysis.normalise(md.IsDefined("analysis")); err != nil {
+		return nil, err
+	}
+	if err := c.Transcoding.normalise(md.IsDefined("transcoding", "enabled"), md.IsDefined("transcoding", "formats"), md.IsDefined("transcoding", "max_concurrent")); err != nil {
 		return nil, err
 	}
 	if c.Site.Repository == "" {

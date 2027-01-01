@@ -87,6 +87,11 @@ type State struct {
 	streams           streamLimiter
 	maxStreams        int
 	maxStreamsPerUser int
+	// transcodeEnabled, transcodeFormats and transcodeSem configure on-request
+	// transcoding in stream (#245). The semaphore caps the transcodes at once.
+	transcodeEnabled bool
+	transcodeFormats []string
+	transcodeSem     chan struct{}
 	// trusted lists the reverse proxies whose X-Forwarded-For is believed.
 	trusted []netip.Prefix
 	// httpsRequired refuses plain HTTP on every endpoint; see httpsGate.
@@ -243,6 +248,9 @@ func Start(ctx context.Context, cfg *config.Config, pool *sql.DB, progress *scan
 	}
 	go s.maintainKeys(ctx)
 	s.maxStreams = cfg.MaxStreams
+	s.transcodeEnabled = cfg.Transcoding.Enabled
+	s.transcodeFormats = cfg.Transcoding.Formats
+	s.transcodeSem = make(chan struct{}, transcodeLimit(cfg.Transcoding))
 	s.maxStreamsPerUser = cfg.MaxStreamsPerUser
 	for _, p := range cfg.TrustedProxies {
 		if pr, err := config.ParseTrustedProxy(p); err == nil {
