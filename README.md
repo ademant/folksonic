@@ -56,11 +56,14 @@ things follow:
   [abema/go-mp4](https://pkg.go.dev/github.com/abema/go-mp4),
   [go-audio/wav](https://pkg.go.dev/github.com/go-audio/wav),
   inline OGG container parser for Vorbis + Opus).
-- Falls back to `cover.jpg` / `folder.jpg` / `front.jpg` next to the audio file
-  if there's no embedded picture. A cover, embedded or in the folder, is used
-  only when it is a JPEG, PNG, GIF, BMP, TIFF or WebP image (by its content,
-  not its name) of at most 16 MiB, and a folder cover only when it is a
-  regular file. Covers are written through a temporary file and a rename.
+- Falls back to `cover`, `folder`, `front` or `album` as `.jpg` or `.png` in the
+  song's folder, whatever the case (`Folder.jpg`); the first in this order wins,
+  and an embedded picture wins over all. A folder cover added, replaced or
+  removed later is noticed by the scan and the watcher (#264). A cover, embedded
+  or in the folder, is used only when it is a JPEG, PNG, GIF, BMP, TIFF or WebP
+  image (by its content, not its name) of at most 16 MiB, and a folder cover only
+  when it is a regular file. Covers are written through a temporary file and a
+  rename.
 - `getCoverArt` with `size` returns a scaled copy (#231). The size is rounded up
   to 128, 256, 512 or 1024 px on the longer side, keeping the aspect ratio. No
   size, a size above 1024, or a cover that is already no larger than the step is
@@ -70,9 +73,20 @@ things follow:
   transparent pixels. Covers over 25 million pixels are not resized. Covers carry
   an ETag, so a client that sends `If-None-Match` gets `304 Not Modified`.
   Lyrics over 256 KiB are not stored (#198).
-- A file is read again when its mtime, size or millisecond mtime changed, so
-  a same-size rewrite within one second is picked up (#198).
-- Stable IDs (`ar-…` / `al-…` / `so-…`) derived from tag content with SHA-256
+- A file is read again when its size, its modification time (in milliseconds) or,
+  on Linux, its change time (ctime) differs. An edit by a tag editor that puts
+  the modification time back is noticed too (#198, #283). After a recursive
+  `chown` or a restored backup, one scan reads every file again.
+- A song keeps its ID when its file is renamed, moved or retagged, even all at
+  once, so stars, playlists, play counts and analysis stay with it (#282). Files
+  are recognised by a hash of their audio without the tags (FLAC, MP3, M4A, WAV,
+  Ogg Vorbis and Opus), calculated in the background, and by size and
+  modification time where there is no hash. A copy is a new song. This also
+  holds when the whole music folder moves and `music_dirs` is changed with it.
+- Correcting an album's or artist's name moves its stars to the new name and
+  removes the empty entry (#262).
+- Stable IDs: `ar-…` and `al-…` derived from tag content, `so-…` from the path
+  at which a song was first found, with SHA-256
   (32 hex characters), so re-scans are idempotent and clients keep their
   bookmarks. Changing the scheme clears the library once; the next scan rebuilds
   it, and starred items and playlist entries are removed. The current scheme is
@@ -667,11 +681,20 @@ The scanner reads each file's lyrics tag: `USLT` in MP3, `LYRICS` in FLAC and
 Vorbis (Ogg, Opus), and `©lyr` in M4A. The text is stored as it is in the tag,
 so LRC text keeps its timestamps, and nothing is written back to the file. A
 text over 256 KiB is not treated as lyrics and is ignored (#198).
+
+Lyrics are also read from a `.lrc` file with the song's name beside it
+(`a.flac`, `a.lrc`), in UTF-8, UTF-16 or Latin-1. Where a song has both, timed
+lyrics win over untimed ones, and then the tag over the file. Adding, changing or
+removing the file is noticed like a folder cover (#272).
+
 After an upgrade every file is read once more at the next scan, so the lyrics
 fill in without a manual rescan; the audio is not reanalysed.
 
-`getLyricsBySongId` returns the lyrics as one unsynchronised entry, one line per
-line of text, and the language is `und`. `getLyrics` looks up the one song with
+`getLyricsBySongId` returns the lyrics as one entry, one line per line of text,
+and the language is `und`. Lyrics with LRC times are `synced: true`, with `start`
+in milliseconds per line; `[offset:…]` is applied, and lines such as `[ar:…]` and
+times within a line are left out. `getLyrics` gives the text without the times. It
+looks up the one song with
 the given artist and title, ignoring case, and returns its lyrics; when two
 songs share the name it gives no lyrics rather than a guess.
 
@@ -849,8 +872,9 @@ chooses it before folksonic or another service when memory runs out.
   `KEY` or `TKEY`) are stored by the scan. A tool's result replaces the
   stored value of each feature assigned to it. Files are never written.
 - **Rescans.** Each song records its file's size and modification time. A
-  file whose size or mtime changed loses its results, and the tools run
-  again. An unchanged file keeps them, also when its tags are re-read.
+  file whose audio changed loses its results, and the tools run again. New
+  tags keep them: the audio is compared by its hash (#283), and by size and
+  mtime for a song that has no hash yet.
 - **Failures** are stored with the error and not retried by later scans. A
   recalculation retries them.
 - **Interrupted runs.** Before a tool starts, the attempt is counted in
@@ -1945,6 +1969,7 @@ internal/
   db/                          schema, numbered migrations (user_version), FTS5, SQLite pragmas
   models/                      Artist / Album / Song / Playlist row types
   audioinfo/                   per-format duration and bitrate probers
+  lyrics/                      LRC parser for timed lyrics
   scanner/                     WalkDir scan, tag extraction, cover art, watcher, IDs
   logging/                     leveled logging (log/slog), journald priorities
   bpm/                         built-in tempo estimator, ffmpeg decoding

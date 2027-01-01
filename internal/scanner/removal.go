@@ -235,6 +235,17 @@ func (q *removalQueue) cancel(path string) {
 	delete(q.pending, path)
 }
 
+// paths lists what is waiting.
+func (q *removalQueue) paths() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make([]string, 0, len(q.pending))
+	for p := range q.pending {
+		out = append(out, p)
+	}
+	return out
+}
+
 func (q *removalQueue) stop() {
 	q.mu.Lock()
 	defer q.mu.Unlock()

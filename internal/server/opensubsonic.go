@@ -17,7 +17,7 @@ var baseOpenSubsonicExtensions = []J{
 	{"name": "tinysonicAnalysis", "versions": []int{1, 2, 3}},    // GET /api/analysis; 2 adds fingerprints and GET /api/duplicates, 3 onsets, rhythm and spectral
 	{"name": "tinysonicDevicePairing", "versions": []int{1}},     // key-bound pairing with a verification code confirmed on both sides (#101, #103)
 	{"name": "tinysonicDeviceGrant", "versions": []int{1}},       // device grant tokens for our apps: /api/device/*, see grant.go (#93)
-	{"name": "songLyrics", "versions": []int{1}},                 // getLyricsBySongId, lyrics from tags, unsynchronised only (#142)
+	{"name": "songLyrics", "versions": []int{1}},                 // getLyricsBySongId, lyrics from tags and .lrc files, timed or not (#142, #272)
 	{"name": "tinysonicRadio", "versions": []int{1}},             // startRadio and getRadioSongs: endless song sessions, see radio.go (#246)
 }
 

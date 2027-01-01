@@ -74,21 +74,31 @@ func (l *limitedReadSeeker) Seek(off int64, whence int) (int64, error) {
 	return l.rs.Seek(off, whence)
 }
 
-// knownFailure reports whether path failed before at this size and mtime.
-func knownFailure(pool *sql.DB, path string, size, mtimeMs int64) (bool, error) {
-	var n int
-	err := pool.QueryRow("SELECT COUNT(*) FROM scan_failures WHERE path = ? AND file_size = ? AND file_mtime_ms = ?",
-		path, size, mtimeMs).Scan(&n)
-	return n > 0, err
+// knownFailure reports whether path failed before at this size, mtime and, where
+// it is known, ctime.
+func knownFailure(pool *sql.DB, path string, size, mtimeMs int64, ctime sql.NullInt64) (bool, error) {
+	var old sql.NullInt64
+	err := pool.QueryRow("SELECT file_ctime_ns FROM scan_failures WHERE path = ? AND file_size = ? AND file_mtime_ms = ?",
+		path, size, mtimeMs).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !old.Valid && ctime.Valid {
+		_, err = pool.Exec("UPDATE scan_failures SET file_ctime_ns = ? WHERE path = ?", ctime, path)
+	}
+	return !old.Valid || !ctime.Valid || old.Int64 == ctime.Int64, err
 }
 
 // recordFailure stores why path could not be indexed.
-func recordFailure(pool *sql.DB, path string, size, mtimeMs int64, reason error) {
-	if _, err := pool.Exec(`INSERT INTO scan_failures (path, file_size, file_mtime_ms, reason, failed_at)
-		VALUES (?, ?, ?, ?, ?)
+func recordFailure(pool *sql.DB, path string, size, mtimeMs int64, ctime sql.NullInt64, reason error) {
+	if _, err := pool.Exec(`INSERT INTO scan_failures (path, file_size, file_mtime_ms, file_ctime_ns, reason, failed_at)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET file_size = excluded.file_size, file_mtime_ms = excluded.file_mtime_ms,
-		  reason = excluded.reason, failed_at = excluded.failed_at`,
-		path, size, mtimeMs, reason.Error(), time.Now().UTC().Format("2006-01-02T15:04:05Z")); err != nil {
+		  file_ctime_ns = excluded.file_ctime_ns, reason = excluded.reason, failed_at = excluded.failed_at`,
+		path, size, mtimeMs, ctime, reason.Error(), time.Now().UTC().Format("2006-01-02T15:04:05Z")); err != nil {
 		logging.Errorf("scan: recording failure of %s: %v", path, err)
 	}
 }

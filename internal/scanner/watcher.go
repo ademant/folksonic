@@ -29,20 +29,19 @@ func Watch(ctx context.Context, pool *sql.DB, roots []string, coversDir string, 
 // watcher is the state of one Watch call. debounce and grace are watchDebounce
 // and removeGrace, shorter in tests.
 type watcher struct {
-	fs        *fsnotify.Watcher
-	pool      *sql.DB
-	roots     []string
-	coversDir string
-	songTags  []string
-	progress  *Progress
-	changed   *debouncer
-	removed   *removalQueue
+	*indexer
+	fs      *fsnotify.Watcher
+	changed *debouncer
+	removed *removalQueue
+	// settled runs once no file was read for the grace period, see settle.
+	settled *debouncer
 }
 
 func newWatcher(pool *sql.DB, roots []string, coversDir string, songTags []string, progress *Progress, debounce, grace time.Duration) *watcher {
-	w := &watcher{pool: pool, roots: roots, coversDir: coversDir, songTags: songTags, progress: progress}
+	w := &watcher{indexer: newIndexer(pool, roots, coversDir, songTags, progress)}
 	w.changed = newDebouncer(debounce)
 	w.removed = newRemovalQueue(grace, w.handleRemoved)
+	w.settled = newDebouncer(grace)
 	return w
 }
 
@@ -60,6 +59,7 @@ func (w *watcher) run(ctx context.Context) error {
 
 	defer w.changed.stopAll()
 	defer w.removed.stop()
+	defer w.settled.stopAll()
 
 	for {
 		select {
@@ -79,14 +79,61 @@ func (w *watcher) run(ctx context.Context) error {
 	}
 }
 
-// process reads the file at path once it has been quiet for the debounce time.
-func (w *watcher) process(path string) {
-	w.changed.schedule(path, func() {
-		runProcess(w.pool, w.roots, w.coversDir, w.songTags, path, w.progress)
-	})
+// schedule reads the file at path once it has been quiet for the debounce time.
+func (w *watcher) schedule(path string) {
+	w.changed.schedule(path, func() { w.read(path) })
+}
+
+// settle moves the stars of renamed albums and artists and removes the empty
+// ones. The files of an album are read one by one, so it waits until no file
+// was read for the grace period (#262).
+func (w *watcher) settle() {
+	if err := w.retags.settle(w.pool); err != nil {
+		logging.Errorf("watch: removing empty albums and artists: %v", err)
+	}
+}
+
+// lost collects the songs at and below the paths waiting to be removed whose
+// files are gone. A new file may be one of them under another name (#282).
+func (w *watcher) lost() *lostSongs {
+	var lost lostSongs
+	for _, p := range w.removed.paths() {
+		songs, err := storedSongs(w.pool, `path = ? OR path LIKE ? ESCAPE '\'`, p, likePrefix(p))
+		if err != nil {
+			logging.Errorf("watch: songs at %s: %v", p, err)
+			continue
+		}
+		for _, s := range songs {
+			if fileGone(s.path) {
+				lost.add(s)
+			}
+		}
+	}
+	return &lost
+}
+
+// readBeside looks again at the songs in dir, whose cover or lyrics files
+// changed. Songs these files do not belong to are not read (#264, #272).
+func (w *watcher) readBeside(dir string) {
+	paths, err := songPathsUnder(w.pool, dir)
+	if err != nil {
+		logging.Errorf("watch: songs in %s: %v", dir, err)
+		return
+	}
+	for _, p := range paths {
+		if filepath.Dir(p) == dir {
+			w.read(p)
+		}
+	}
 }
 
 func (w *watcher) handleEvent(ev fsnotify.Event) {
+	if isSidecar(ev.Name) && ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0 {
+		dir := filepath.Dir(ev.Name)
+		// The key is no path of an audio file.
+		w.changed.schedule(filepath.Join(dir, "*"), func() { w.readBeside(dir) })
+		return
+	}
 	switch {
 	case ev.Op&fsnotify.Create != 0:
 		info, err := os.Stat(ev.Name)
@@ -101,18 +148,18 @@ func (w *watcher) handleEvent(ev fsnotify.Event) {
 				return
 			}
 			w.progress.watchFailures.Add(int64(addRecursive(w.fs, ev.Name)))
-			walkAudio(w.roots, ev.Name, make(map[string]bool), w.process)
+			walkAudio(w.roots, ev.Name, make(map[string]bool), w.schedule)
 			return
 		}
 		if hasAudioExt(ev.Name) {
 			w.removed.cancel(ev.Name)
-			w.process(ev.Name)
+			w.schedule(ev.Name)
 		}
 
 	case ev.Op&fsnotify.Write != 0:
 		if hasAudioExt(ev.Name) {
 			w.removed.cancel(ev.Name)
-			w.process(ev.Name)
+			w.schedule(ev.Name)
 		}
 
 	case ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0:
@@ -148,7 +195,7 @@ func (w *watcher) handleRemoved(paths []string) {
 			seen[p] = true
 			if !fileGone(p) {
 				if hasAudioExt(p) {
-					w.process(p)
+					w.schedule(p)
 				}
 				continue
 			}
@@ -166,6 +213,8 @@ func (w *watcher) handleRemoved(paths []string) {
 			}
 		}
 	}
+	// First, so a renamed album's star is not removed with its last old song.
+	w.settle()
 	for root, missing := range gone {
 		known, err := songPathsUnder(w.pool, root)
 		if err != nil {
@@ -180,6 +229,17 @@ func (w *watcher) handleRemoved(paths []string) {
 		}
 		removeSongs(w.pool, missing, w.progress)
 	}
+}
+
+// emptyDir reports whether dir has no entries or cannot be read.
+func emptyDir(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	_, err = f.Readdirnames(1)
+	return err != nil
 }
 
 // innermostRoot is the deepest music folder that contains path.
@@ -198,16 +258,33 @@ func innermostRoot(roots []string, path string) string {
 // would read its tags and cover at once (#252).
 var watchScans = make(chan struct{}, 2)
 
-func runProcess(pool *sql.DB, roots []string, coversDir string, songTags []string, path string, progress *Progress) {
+func (w *watcher) read(path string) {
 	// File may have vanished between event and debounce fire.
 	if _, err := os.Stat(path); err != nil {
 		return
 	}
 	watchScans <- struct{}{}
 	defer func() { <-watchScans }()
-	// processFile contains parser panics (#219); a file it could not read
-	// is recorded and not retried until it changes.
-	res, err := processFile(pool, roots, path, coversDir, songTags)
+	var known int
+	if err := w.pool.QueryRow("SELECT COUNT(*) FROM songs WHERE path = ?", path).Scan(&known); err != nil {
+		logging.Errorf("watch: looking up %s: %v", path, err)
+		return
+	}
+	if known == 0 && Contained(w.roots, path) {
+		root := innermostRoot(w.roots, path)
+		s, ok := w.findMoved(path, w.lost(), func(s storedSong) bool {
+			// A music folder that is gone or empty may be unmounted; its songs
+			// stay there (#270).
+			from := innermostRoot(w.roots, s.path)
+			return from == root || !emptyDir(from)
+		})
+		if ok {
+			w.relocate(s, path)
+		}
+	}
+	// process contains parser panics (#219); a file it could not read is
+	// recorded and not retried until it changes.
+	res, id, err := w.process(path)
 	if err != nil {
 		logging.Warnf("watch process %s: %v", path, err)
 		return
@@ -215,13 +292,14 @@ func runProcess(pool *sql.DB, roots []string, coversDir string, songTags []strin
 	switch res {
 	case resultInserted:
 		logging.Infof("watch: added %s", path)
-		progress.songChanged(SongID(path))
-		progress.changed()
 	case resultUpdated:
 		logging.Infof("watch: updated %s", path)
-		progress.songChanged(SongID(path))
-		progress.changed()
+		w.settled.schedule("", w.settle)
+	default:
+		return
 	}
+	w.progress.songChanged(id)
+	w.progress.changed()
 }
 
 // addRecursive watches root and every directory below it. It returns how many

@@ -29,7 +29,7 @@ func TestFolderCoverMustBeAnImage(t *testing.T) {
 	if err := os.WriteFile(cover, []byte("not an image at all"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if name, ok := findDirCover(roots, song, covers, "al-1"); ok {
+	if name, _ := findDirCover(roots, song, covers, "al-1"); name != "" {
 		t.Fatalf("copied a cover that is not an image: %s", name)
 	}
 
@@ -37,9 +37,9 @@ func TestFolderCoverMustBeAnImage(t *testing.T) {
 	if err := os.WriteFile(cover, pngBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	name, ok := findDirCover(roots, song, covers, "al-1")
-	if !ok || name != "al-1.png" {
-		t.Fatalf("PNG cover: %q %v", name, ok)
+	name, failed := findDirCover(roots, song, covers, "al-1")
+	if failed || name != "al-1.folder.png" {
+		t.Fatalf("PNG cover: %q %v", name, failed)
 	}
 	if b, _ := os.ReadFile(filepath.Join(covers, name)); !bytes.Equal(b, pngBytes) {
 		t.Fatalf("copied %q", b)
@@ -53,7 +53,7 @@ func TestFolderCoverMustBeAnImage(t *testing.T) {
 	if err := os.WriteFile(cover, big, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if name, ok := findDirCover(roots, song, t.TempDir(), "al-2"); ok {
+	if name, _ := findDirCover(roots, song, t.TempDir(), "al-2"); name != "" {
 		t.Fatalf("copied a cover over the limit: %s", name)
 	}
 }

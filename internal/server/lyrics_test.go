@@ -1,6 +1,9 @@
 package server
 
 import (
+	"net/http"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -88,5 +91,27 @@ func TestSongLyricsExtensionAdvertised(t *testing.T) {
 	body := getWith(t, s.routes(), "/rest/getOpenSubsonicExtensions.view", "", true).Body.String()
 	if !strings.Contains(body, `"name":"songLyrics"`) {
 		t.Fatalf("songLyrics not advertised: %s", body)
+	}
+}
+
+// Timed lyrics come with their times, and getLyrics without the marks (#272).
+func TestTimedLyrics(t *testing.T) {
+	s := pagingFixture(t)
+	if _, err := s.Pool.Exec("INSERT INTO song_lyrics (song_id, text) VALUES ('so-4', '[ar:X]' || char(10) || '[00:01.00]One' || char(10) || '[00:02.50]Two') ON CONFLICT(song_id) DO UPDATE SET text = excluded.text"); err != nil {
+		t.Fatal(err)
+	}
+	list := call(t, s, http.MethodGet, "getLyricsBySongId", url.Values{"id": {"so-4"}}, nil).data["lyricsList"].(map[string]any)
+	entry := list["structuredLyrics"].([]any)[0].(map[string]any)
+	want := []any{map[string]any{"start": 1000.0, "value": "One"}, map[string]any{"start": 2500.0, "value": "Two"}}
+	if entry["synced"] != true || !reflect.DeepEqual(entry["line"], want) {
+		t.Fatalf("%v", entry)
+	}
+	var artist, title string
+	if err := s.Pool.QueryRow("SELECT artist, title FROM songs WHERE id = 'so-4'").Scan(&artist, &title); err != nil {
+		t.Fatal(err)
+	}
+	got := call(t, s, http.MethodGet, "getLyrics", url.Values{"artist": {artist}, "title": {title}}, nil).data["lyrics"].(map[string]any)
+	if got["value"] != "One\nTwo" {
+		t.Fatalf("getLyrics: %v", got)
 	}
 }

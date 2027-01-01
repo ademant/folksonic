@@ -220,13 +220,19 @@ func Start(ctx context.Context, cfg *config.Config, pool *sql.DB, progress *scan
 	// The duplicate search is not started here: it takes tens of seconds and
 	// a few hundred MB on a large library, and nothing needs it at startup.
 	// The first GET /api/duplicates starts it (see APIDuplicates).
-	if s.Analysis.Auto {
-		// Scans and watcher updates queue analysis of what they changed; the
-		// first pass also covers a startup scan that finished before this.
-		progress.SetAfterChange(s.queueAnalysis)
-		go s.queueAnalysis()
+	// Scans and watcher updates leave songs without a music hash (#282).
+	afterChange := func() {
+		if err := scanner.HashPending(ctx, pool, progress); err != nil && ctx.Err() == nil {
+			logging.Errorf("music hash: %v", err)
+		}
 	}
-
+	if s.Analysis.Auto {
+		// Scans and watcher updates queue analysis of what they changed.
+		hash := afterChange
+		afterChange = func() { s.queueAnalysis(); hash() }
+	}
+	progress.SetAfterChange(afterChange)
+	go afterChange() // covers a startup scan that finished before this
 	progress.SetSongChanged(s.evictSong)
 	go s.preloadSongs(ctx)
 	s.impressumHTML, s.impressumOK = renderImpressum(cfg.Site.ImpressumFile)
