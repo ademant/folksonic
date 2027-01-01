@@ -44,6 +44,7 @@ var migrations = []migration{
 	{"half-beat steps in tap patterns", migrateUserBpmSteps},
 	{"client-reported skips", migrateSkipEvents},
 	{"play history per user", migratePlayHistory},
+	{"re-read AIFF, WavPack, AAC and WMA durations", migrateMoreDurations},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio
@@ -337,6 +338,13 @@ func migrateAnalysisImportGrant(tx *sql.Tx) error {
 // Songs with a duration keep theirs; IDs come from tags and do not change.
 func migrateOggDurations(tx *sql.Tx) error {
 	_, err := tx.Exec("UPDATE songs SET mtime = 0 WHERE duration_ms = 0")
+	return err
+}
+
+// migrateMoreDurations (#274) does the same for the formats that had no working
+// duration reader until then.
+func migrateMoreDurations(tx *sql.Tx) error {
+	_, err := tx.Exec("UPDATE songs SET mtime = 0 WHERE duration_ms = 0 AND suffix IN ('aiff', 'aif', 'wv', 'aac', 'wma')")
 	return err
 }
 

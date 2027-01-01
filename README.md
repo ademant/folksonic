@@ -928,7 +928,9 @@ see *Play counts*), `getNowPlaying` and `updateNowPlaying` (in memory, see
 
 **Search** — `search3`, `search2` (alias). `query` is required; an empty
 value (or `""`) lists the whole library, paged, for apps that sync, and a
-query with no letters or digits finds nothing (#195).
+query with no letters or digits finds nothing (#195). Punctuation separates
+words, in the query as in the library, so `AC/DC` and `ac dc` find the same,
+and `L'amour` finds `L’amour` (#261).
 
 **Playlists** — `getPlaylists`, `getPlaylist`, `createPlaylist`,
 `updatePlaylist`, `deletePlaylist`
@@ -1883,9 +1885,13 @@ Duration + bitrate are decoded per format:
 | `flac`             | ✅ StreamInfo      |
 | `ogg` (Vorbis)     | ✅ OGG granule     |
 | `opus`             | ✅ OGG granule (48 kHz) |
-| `m4a`/`mp4`/`aac`/`alac` | ✅ moov/mvhd  |
+| `m4a`/`mp4`/`alac` | ✅ moov/mvhd       |
+| `aac`              | ✅ frame scan (ADTS) or moov/mvhd (MP4) |
 | `wav`              | ✅ format chunk    |
-| `aiff`/`wma`/`ape`/`wv`/`mpc` | ⚠️ duration shown as 0 — files still index + stream fine |
+| `aiff`             | ✅ COMM chunk      |
+| `wv`               | ✅ block headers (not DSD) |
+| `wma`              | ✅ file properties |
+| `ape`/`mpc`        | ⚠️ duration shown as 0 — files still index + stream fine |
 
 For the unsupported formats the file is still registered and streamed; only the
 UI duration display degrades.
