@@ -18,6 +18,7 @@ var baseOpenSubsonicExtensions = []J{
 	{"name": "tinysonicDevicePairing", "versions": []int{1}},     // key-bound pairing with a verification code confirmed on both sides (#101, #103)
 	{"name": "tinysonicDeviceGrant", "versions": []int{1}},       // device grant tokens for our apps: /api/device/*, see grant.go (#93)
 	{"name": "songLyrics", "versions": []int{1}},                 // getLyricsBySongId, lyrics from tags, unsynchronised only (#142)
+	{"name": "tinysonicRadio", "versions": []int{1}},             // startRadio and getRadioSongs: endless song sessions, see radio.go (#246)
 }
 
 // GetOpenSubsonicExtensions lists the extensions above. It deliberately needs no

@@ -43,6 +43,8 @@ type State struct {
 	proofs users.ProofReplay
 	// nowPlaying holds the players' reports in memory (nowplaying.go).
 	nowPlaying nowPlayingStore
+	// radios holds the open radio sessions (radio.go, #246).
+	radios radioStore
 	// SongTags is the allowlist of file tags exposed on songs (song_tags).
 	SongTags []string
 	// IgnoredArticles are the leading words skipped when indexing artists
@@ -552,6 +554,8 @@ func (s *State) routes() http.Handler {
 	register("tinysonicLibraryInfo", s.TinysonicLibraryInfo)
 	register("getLibraryChanges", s.GetLibraryChanges)
 	register("tinysonicSkip", s.TinysonicSkip)
+	register("startRadio", s.StartRadio)
+	register("getRadioSongs", s.GetRadioSongs)
 
 	// Library — tag browsing
 	register("getArtists", s.GetArtists)

@@ -37,7 +37,7 @@ Song `path` is relative to its music directory, `created` is when a file was
 first added, and `getAlbumList2?type=newest` sorts by that date. See the
 README's "Response conventions".
 
-## Implemented (56)
+## Implemented (58)
 
 Endpoints marked *stub* return the expected shape with minimal content. They
 make no Last.fm or other external lookups.
@@ -107,6 +107,7 @@ make no Last.fm or other external lookups.
 - `tinysonicLibraryInfo`
 - `getLibraryChanges` (extension tinysonicLibraryChanges)
 - `tinysonicSkip` (extension tinysonicSkip): records a skip reported by the client; not a play
+- `startRadio`, `getRadioSongs` (extension tinysonicRadio): endless radio sessions (#246). startRadio takes type (random, starred for the caller's starred songs and their albums and artists, lessPlayed, similarTempo with id of a seed song with a tempo, or tag with tag from song_tags and value), and optional fromYear, toYear and genre; it returns radio with id. getRadioSongs takes id and count (1 to 50, default 10) and returns radioSongs with song. A song is not repeated until the pool is used up. Songs with recent skips (#250) are drawn less often. A radio expires after six hours without a call, and a caller has at most four open; an expired or unknown id gets error 70.
 
 **Artist and album information** (stubs)
 - `getArtistInfo`, `getArtistInfo2`
@@ -171,7 +172,7 @@ These follow the decisions in the issues and differ from the endpoint pages.
 - `search2` and `search3` need `query` (error 10 without it). An empty value, or `""`, lists the whole library, paged, which apps use to sync; a query with no letters or digits finds nothing (#195).
 - `getCoverArt` without `id` is error 10; an unknown id, or one without a cover, is HTTP 404 with error 70 in the envelope (#193). With `size`, the cover is scaled to 128, 256, 512 or 1024 px on the longer side, rounded up; see the README (#231).
 
-- `stream` with `format`, `maxBitRate` or `timeOffset` is transcoded by ffmpeg when the server has ffmpeg and `[transcoding]` is enabled. A format other than `raw`, `opus` or `mp3`, or a bitrate at or above the file's, gets the original file. A transcode is answered with 503 when `transcoding.max_concurrent` are already running. `estimateContentLength` is ignored.
+- `stream` with `format`, `maxBitRate` or `timeOffset` is transcoded by ffmpeg when the server has ffmpeg and `[transcoding]` is enabled. A format other than `raw`, `opus` or `mp3`, or a bitrate at or above the file's, gets the original file. A transcode is answered with 503 when `transcoding.max_concurrent` are already running. `estimateContentLength` is ignored on purpose (#249): a transcode's length is not known until it is encoded, and a guessed `Content-Length` would cut the download short or leave the client waiting for bytes that never come.
 - `getTranscodeDecision` and `getTranscodeStream` are not implemented; the transcode parameters above are the only negotiation.
 
 ## Source and limits
@@ -204,6 +205,7 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 | `tinysonicSongTags` v1 | `tinysonicTags` on songs, when `song_tags` is configured. |
 | `tinysonicUserBpmPattern` v1 | `setUserBpm` takes the optional tap pattern (`beatsPerBar`, `tapped`, `positions`, `positionDeviations`) and songs carry it as `userBpmPattern`. |
 | `tinysonicStreamUrl` v1 | `GET /api/stream-url?id=` (session or device grant) returns a signed `/rest/stream.view` link for one song, valid 2 hours. Accepted only on `stream` and `download`. |
+| `tinysonicRadio` v1 | `startRadio` and `getRadioSongs`: endless radio sessions that do not repeat a song until the pool is used up, and draw songs with recent skips less often. See *Vendor extensions* above for the types (#246). |
 | `tinysonicSkip` v1 | Endpoint `tinysonicSkip?id=&time=`: records that the caller skipped a song (`time` in ms, optional, as `scrobble` takes it). The client sends it in playlist mode only and decides what counts as a skip. A skip changes no play count. Songs carry the caller's `tinysonicSkipCount`. Endless selection (#246) weights songs by their recent skip rate (90 days, all-time plays). |
 | `transcodeOffset` v1 | `stream` takes `timeOffset` (seconds), with `format` (`opus` or `mp3`) and `maxBitRate` (kbps, 32–320) to serve an ffmpeg transcode, e.g. to seek in a track that is still arriving. Advertised only when `[transcoding]` is enabled. Transcodes have no length and no byte ranges; the song's metadata still describes the original. |
 | `tinysonicDeviceGrant` v1 | Our apps sign in with a short code (RFC 8628) and get DPoP-bound tokens: `/api/device/authorize`, `approve`, `token`, `refresh`, `revoke`. The access token is sent as `Authorization: DPoP` with a proof from the same key, valid 15 minutes, for `/rest/*` and `/api/*`. Subsonic clients do not use it. |

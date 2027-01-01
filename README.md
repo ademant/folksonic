@@ -352,7 +352,7 @@ GET /rest/getScanStatus.view?u=…&t=…&s=…
 
 ## Supported endpoints
 
-tinysonic implements 56 of the OpenSubsonic endpoints. The full list, and the
+tinysonic implements 58 of the OpenSubsonic endpoints. The full list, and the
 endpoints that are not implemented, is in
 [`docs/opensubsonic-endpoints.md`](docs/opensubsonic-endpoints.md). Both
 `.view`-suffixed and plain paths are accepted, on both `GET` and `POST`. Responses are JSON with the Subsonic
@@ -861,7 +861,11 @@ under F); names themselves are unchanged.
 
 **Genres** — `getGenres`, `getSongsByGenre`
 
-**Lists** — `getRandomSongs`, `getStarred2`, `getStarred` (alias). The
+**Lists** — `getRandomSongs`, `getStarred2`, `getStarred` (alias). Endless
+radio sessions (`startRadio`, `getRadioSongs`, extension `tinysonicRadio`) draw
+songs from the whole library, the starred songs, the least played, songs near a
+seed's tempo or a `song_tags` value; a song does not repeat until the pool is used
+up, and songs skipped often come up less (#246, #250). The
 `getAlbumList2` types `frequent` and `recent` use the caller's own plays,
 `byYear` and `byGenre` filter albums, `starred` lists the caller's starred
 albums (newest star first) and `highest` the albums with songs the caller

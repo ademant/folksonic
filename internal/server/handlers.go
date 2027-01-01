@@ -71,6 +71,8 @@ Supported endpoints
     GET  /rest/getRandomSongs   ?size=&fromYear=&toYear=&genre=
     GET  /rest/getStarred2      starred artists / albums / songs
     GET  /rest/getStarred       alias of getStarred2
+    GET  /rest/startRadio       ?type=random|starred|lessPlayed|similarTempo|tag (vendor, #246)
+    GET  /rest/getRadioSongs    ?id=&count= (vendor, #246)
 
   Playback
     GET  /rest/stream           ?id=so-…   raw audio, Range supported
