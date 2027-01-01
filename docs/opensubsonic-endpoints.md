@@ -72,7 +72,8 @@ make no Last.fm or other external lookups.
 - `getLyricsBySongId` (OpenSubsonic extension songLyrics, version 1: synced with a start per line for LRC text, otherwise unsynchronised)
 
 **Similar and top songs**
-- `getSimilarSongs`, `getSimilarSongs2`: songs whose BPM is within 3 % of the seed song's, nearest first; empty when the seed has no BPM (see *Deviations*)
+- `getSimilarSongs`, `getSimilarSongs2`: the songs that sound most like the seed song, by rhythm, tempo, key, loudness, spectral values and genre; the album and artist of a seed without analysis (see *Deviations*)
+- `getSonicSimilarTracks`, `findSonicPath` (OpenSubsonic extension sonicSimilarity, version 1): the same comparison with a similarity of 0 to 1. A path has the start and the end song and gives the similarity to the start; songs without analysis are never between them
 - `getTopSongs`: the artist's songs by the caller's play count (see *Deviations*)
 
 **Playback**
@@ -108,7 +109,7 @@ make no Last.fm or other external lookups.
 - `tinysonicLibraryInfo`
 - `getLibraryChanges` (extension tinysonicLibraryChanges)
 - `tinysonicSkip` (extension tinysonicSkip): records a skip reported by the client; not a play
-- `startRadio`, `getRadioSongs` (extension tinysonicRadio): endless radio sessions (#246). startRadio takes type (random, starred for the caller's starred songs and their albums and artists, lessPlayed, similarTempo with id of a seed song with a tempo, or tag with tag from song_tags and value), and optional fromYear, toYear and genre; it returns radio with id. getRadioSongs takes id and count (1 to 50, default 10) and returns radioSongs with song. A song is not repeated until the pool is used up. Songs with recent skips (#250) are drawn less often, and lessPlayed prefers the songs the caller played least (#290). Where the pool allows it, neighbours differ in album and artist, an album has at most 2 songs in any 10, and songs the caller played or skipped within the last hour are held back (#291). A radio expires after six hours without a call, and a caller has at most four open; an expired or unknown id gets error 70.
+- `startRadio`, `getRadioSongs` (extension tinysonicRadio): endless radio sessions (#246). startRadio takes type (random, starred for the caller's starred songs and their albums and artists, lessPlayed, similar with id of a seed song, for the 200 songs most like it, similarTempo with id of a seed song with a tempo, or tag with tag from song_tags and value), and optional fromYear, toYear and genre; it returns radio with id. getRadioSongs takes id and count (1 to 50, default 10) and returns radioSongs with song. A song is not repeated until the pool is used up. Songs with recent skips (#250) are drawn less often, and lessPlayed prefers the songs the caller played least (#290). Where the pool allows it, neighbours differ in album and artist, an album has at most 2 songs in any 10, and songs the caller played or skipped within the last hour are held back (#291). A radio expires after six hours without a call, and a caller has at most four open; an expired or unknown id gets error 70.
 
 **Artist and album information** (stubs)
 - `getArtistInfo`, `getArtistInfo2`
@@ -133,7 +134,6 @@ unknown `/rest` path, gets HTTP 404 with the Subsonic envelope and error 70
 - `deleteShare`
 - `deleteUser`
 - `downloadPodcastEpisode`
-- `findSonicPath`
 - `getAvatar`
 - `getCaptions`
 - `getChatMessages`
@@ -142,7 +142,6 @@ unknown `/rest` path, gets HTTP 404 with the Subsonic envelope and error 70
 - `getPodcastEpisode`
 - `getPodcasts`
 - `getShares`
-- `getSonicSimilarTracks`
 - `getTranscodeDecision`
 - `getTranscodeStream`
 - `getUsers`
@@ -206,7 +205,7 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 | `tinysonicSongTags` v1 | `tinysonicTags` on songs, when `song_tags` is configured. |
 | `tinysonicUserBpmPattern` v1, v2 | `setUserBpm` takes the optional tap pattern (`beatsPerBar`, `tapped`, `positions`, `positionDeviations`) and songs carry it as `userBpmPattern`. Version 2 adds `stepsPerBeat` (1 or 2), so `tapped` can name half beats (#230). |
 | `tinysonicStreamUrl` v1 | `GET /api/stream-url?id=` (session or device grant) returns a signed `/rest/stream.view` link for one song, valid 2 hours. Accepted only on `stream` and `download`. |
-| `tinysonicRadio` v1 | `startRadio` and `getRadioSongs`: endless radio sessions that do not repeat a song until the pool is used up, and draw songs with recent skips less often. See *Vendor extensions* above for the types (#246). |
+| `tinysonicRadio` v1, v2 | `startRadio` and `getRadioSongs`: endless radio sessions that do not repeat a song until the pool is used up, and draw songs with recent skips less often. See *Vendor extensions* above for the types (#246). |
 | `tinysonicSkip` v1 | Endpoint `tinysonicSkip?id=&time=`: records that the caller skipped a song (`time` in ms, optional, as `scrobble` takes it). The client sends it in playlist mode only and decides what counts as a skip. A skip changes no play count. Songs carry the caller's `tinysonicSkipCount`. Endless selection (#246) weights songs by their recent skip rate (skips and plays of the last 90 days). |
 | `tinysonicPlayDetails` v1 | `scrobble` takes `tinysonicListened` (ms the song was played, one per `id`) and `tinysonicSource` (`radio`, `playlist`, `album`, `artist`, `search`, `random` or `other`; one for all songs, or one per `id`). Both are optional and stored with the play; a missing or invalid value means unknown (#279). |
 | `transcodeOffset` v1 | `stream` takes `timeOffset` (seconds), with `format` (`opus` or `mp3`) and `maxBitRate` (kbps, 32–320) to serve an ffmpeg transcode, e.g. to seek in a track that is still arriving. Without `format` or a lower `maxBitRate`, and with `format=raw`, the original is cut at the offset and keeps its quality. Advertised only when `[transcoding]` is enabled. Transcodes have no length and no byte ranges; the song's metadata still describes the original. |

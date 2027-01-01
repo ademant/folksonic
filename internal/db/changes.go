@@ -104,9 +104,9 @@ var changeTables = []changeTable{
 }
 
 // SongObjectValues are the song_values names that song objects carry (in
-// tinysonicTempo). Adding, changing or removing one counts as a change of
+// tinysonicTempo and replayGain). Adding, changing or removing one counts as a change of
 // the song, so the change feed sends it again.
-var SongObjectValues = []string{"rhythm"}
+var SongObjectValues = []string{"rhythm", "loudness"}
 
 // sqlNameList is names as an SQL list of string literals: ('a', 'b').
 func sqlNameList(names []string) string {

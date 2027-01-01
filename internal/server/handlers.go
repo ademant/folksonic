@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tsirysndr/tinysonic/internal/analysis"
 	"github.com/tsirysndr/tinysonic/internal/cli"
 	"github.com/tsirysndr/tinysonic/internal/db"
 	"github.com/tsirysndr/tinysonic/internal/logging"
@@ -73,7 +74,7 @@ Supported endpoints
     GET  /rest/getRandomSongs   ?size=&fromYear=&toYear=&genre=
     GET  /rest/getStarred2      starred artists / albums / songs
     GET  /rest/getStarred       alias of getStarred2
-    GET  /rest/startRadio       ?type=random|starred|lessPlayed|similarTempo|tag (vendor, #246)
+    GET  /rest/startRadio       ?type=random|starred|lessPlayed|similar|similarTempo|tag (vendor, #246)
     GET  /rest/getRadioSongs    ?id=&count= (vendor, #246)
 
   Playback
@@ -218,10 +219,32 @@ func (st *State) songToChild(s models.Song, plays playStats) J {
 	return out
 }
 
+// replayGainLufs is the loudness that ReplayGain 2 levels to.
+const replayGainLufs = -18
+
+// measuredGain sets the track gain from the measured loudness when the file has no
+// tag for it (#285), and the peak unless a tag has that. The measurement is made on
+// decoded audio, which for Opus includes the output gain, so the gain comes on top
+// of it, like one from a tag.
+func measuredGain(s *models.Song) {
+	if s.TrackGain.Valid || !s.Loudness.Valid {
+		return
+	}
+	var l analysis.Loudness
+	if json.Unmarshal([]byte(s.Loudness.String), &l) != nil || l.IntegratedLufs == nil {
+		return
+	}
+	s.TrackGain = sql.NullFloat64{Float64: replayGainLufs - *l.IntegratedLufs, Valid: true}
+	if !s.TrackPeak.Valid && l.TruePeakDbtp != nil {
+		s.TrackPeak = sql.NullFloat64{Float64: math.Pow(10, *l.TruePeakDbtp/20), Valid: true}
+	}
+}
+
 // replayGain is the OpenSubsonic replayGain object with the known values
 // only, or nil when no gain is known. An Opus output gain of 0 alone is not
 // worth an object.
 func replayGain(s models.Song) J {
+	measuredGain(&s)
 	rg := J{}
 	for k, v := range map[string]sql.NullFloat64{
 		"trackGain": s.TrackGain, "albumGain": s.AlbumGain,

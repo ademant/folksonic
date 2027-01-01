@@ -335,7 +335,7 @@ tinysonic stream rotate [-c FILE]                     new key for signed stream 
 tinysonic cert [-c FILE] [--dir DIR] [--force]        make a self-signed certificate for the host in base_url (10 years, mode 0600 key)
 tinysonic cert fingerprint [-c FILE]                  print the pin (sha256/…) of tls_cert, to confirm in the app
 
-tinysonic analysis pending [-c FILE]                  analyse what has no result yet (as after a scan)
+tinysonic analysis pending [-c FILE]                  analyse what has no result yet, or one of an older version (as after a scan)
 tinysonic analysis recalc [-c FILE] [-features key,beats] (-all | <song id>…)
                                                       run the assigned tools again, even for unchanged files
 tinysonic analysis export [-c FILE] [-features …] (-all | -pending | <song id>…) -out jobs.json
@@ -513,7 +513,7 @@ files and never written back:
 | Field | Tags | Notes |
 |---|---|---|
 | `replayGain.trackGain` / `albumGain` | Opus: `R128_TRACK_GAIN` / `R128_ALBUM_GAIN`; otherwise `REPLAYGAIN_TRACK_GAIN` / `REPLAYGAIN_ALBUM_GAIN` | R128 is Q7.8 relative to −23 LUFS and is converted to the ReplayGain reference of −18 LUFS: `value / 256 + 5` dB |
-| `replayGain.trackPeak` / `albumPeak` | `REPLAYGAIN_TRACK_PEAK` / `REPLAYGAIN_ALBUM_PEAK` | Opus R128 tags carry no peaks |
+| `replayGain.trackPeak` / `albumPeak` | `REPLAYGAIN_TRACK_PEAK` / `REPLAYGAIN_ALBUM_PEAK` | Opus R128 tags carry no peaks. Without a track gain tag, the gain comes from the loudness the [analysis](#track-analysis) measured, `−18 − LUFS` dB, and the peak, without a tag, from the true peak (#285) |
 | `replayGain.baseGain` | Opus header output gain | Sent when non-zero or together with other gains |
 | `bpm` | `BPM` (Vorbis/FLAC/Opus, MP3 `TXXX`), MP3 `TBPM`, MP4 `tmpo` | Rounded to an integer. Missing values can be calculated on the library page; a tool assigned to `bpm` replaces the tag's value (see [Tempo](#tempo)) |
 | `tinysonicMeter` | `METER`, `TIME_SIGNATURE`, `TIMESIGNATURE` (first found) | The tag text as written, e.g. `3/4`, at most 32 characters; never guessed |
@@ -689,9 +689,16 @@ most 16 players listed; a new one replaces the one that reported longest ago
 (#185).
 
 **Similar and top songs**: `getSimilarSongs` and `getSimilarSongs2` take a song
-id and return songs whose BPM is within 3 % of its BPM, nearest first, with the
-seed's genre first among equal tempos. A seed without a BPM gives an empty
-list. `getTopSongs` takes an `artist` and returns its songs by the caller's
+id and return the songs that sound most like it (#273): bars per minute, tempo,
+key, loudness, spectral values and genre are compared, each on the scale on which
+it varies in the library. Songs with other bars (the meter tag, else the measured
+pulses per bar) come last. Half and double tempo count as related, a value that is
+not known neither helps nor hurts, an artist has at most two songs as long as others
+fill the list, and the order of close matches varies a little. A seed of which
+nothing is known gives the songs of its album, then of its artist.
+`getSonicSimilarTracks` and `findSonicPath` (OpenSubsonic extension
+`sonicSimilarity`) answer the same comparison with a `similarity` from 0 to 1,
+without the variation. `getTopSongs` takes an `artist` and returns its songs by the caller's
 play count, so the `frequent` and `recent` lists and `getTopSongs` all come from
 the counts in *Play counts*.
 
@@ -898,6 +905,13 @@ chooses it before folksonic or another service when memory runs out.
   file whose audio changed loses its results, and the tools run again. New
   tags keep them: the audio is compared by its hash (#283), and by size and
   mtime for a song that has no hash yet.
+- **New versions.** Each tool has a result version in the code, raised when its
+  values change in meaning or quality. Results of an older version are then
+  calculated again by themselves, after those that are missing, and stay in use
+  until the new ones are stored (#276). The estimator replaces only its own BPM.
+  For a tool without a command, `tinysonic analysis pending` reports how many
+  are outdated and `analysis export -pending` includes them; an imported result
+  counts as one of the current version.
 - **Failures** are stored with the error and not retried by later scans. A
   recalculation retries them.
 - **Interrupted runs.** Before a tool starts, the attempt is counted in
@@ -958,8 +972,8 @@ under F); names themselves are unchanged.
 
 **Lists** — `getRandomSongs`, `getStarred2`, `getStarred` (alias). Endless
 radio sessions (`startRadio`, `getRadioSongs`, extension `tinysonicRadio`) draw
-songs from the whole library, the starred songs, the least played, songs near a
-seed's tempo or a `song_tags` value; a song does not repeat until the pool is used
+songs from the whole library, the starred songs, the least played, songs that
+sound like a seed (`similar`), songs near a seed's tempo or a `song_tags` value; a song does not repeat until the pool is used
 up, and songs skipped often come up less (#246, #250). `lessPlayed` strongly
 prefers what the caller played least and longest ago (#290). Every radio avoids
 two songs in a row from one album or artist, takes at most 2 songs of an album in
@@ -996,7 +1010,7 @@ removed (#185).
 `savePlayQueueByIndex`
 
 **Similar and top songs** — `getSimilarSongs`, `getSimilarSongs2`,
-`getTopSongs`; see *Listening state*.
+`getSonicSimilarTracks`, `findSonicPath`, `getTopSongs`; see *Listening state*.
 
 **Lyrics** — `getLyrics`, `getLyricsBySongId` (OpenSubsonic extension
 songLyrics); see *Lyrics*.

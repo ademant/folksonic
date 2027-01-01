@@ -27,6 +27,8 @@ type Group struct {
 	// never runs it; its results come in through ImportResults (#105).
 	offline bool
 	adapter adapter
+	// resultVersion is stored with each result, see adapter.
+	resultVersion int
 	// command is the configured path; for builtin and ffmpeg it may be empty,
 	// meaning ffmpeg_path (resolved when a job starts).
 	command string
@@ -70,6 +72,7 @@ func NewPlan(a config.Analysis, ffmpegPath string) *Plan {
 			case "folksentia":
 				g.adapter = folksentiaAdapter{}
 			}
+			g.resultVersion = g.adapter.resultVersion()
 			byTool[tool] = g
 			p.Groups = append(p.Groups, g)
 		}

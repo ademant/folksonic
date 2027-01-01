@@ -31,6 +31,9 @@ const (
 	// radioSample is how many candidates one call weighs. The weights apply
 	// inside this sample, so a call reads at most this many rows.
 	radioSample = 1000
+	// radioSimilarPool is how many songs a similar radio plays before it starts
+	// again.
+	radioSimilarPool = 200
 	// radioMaxCount is the most songs one call returns.
 	radioMaxCount = 50
 )
@@ -42,6 +45,7 @@ const (
 	radioStarred      radioKind = "starred"
 	radioLessPlayed   radioKind = "lessPlayed"
 	radioSimilarTempo radioKind = "similarTempo"
+	radioSimilar      radioKind = "similar"
 	radioTag          radioKind = "tag"
 )
 
@@ -53,9 +57,11 @@ type radioSession struct {
 	id     string
 	userID int64
 	kind   radioKind
-	// seedBPM and seedID are set for similarTempo.
+	// seedID is set for similar and similarTempo, seedBPM for the latter.
 	seedID  string
 	seedBPM float64
+	// pool holds the songs of a similar radio, nearest first.
+	pool []string
 	// tagName and tagValue are set for tag.
 	tagName, tagValue string
 	fromYear, toYear  *int64
@@ -145,8 +151,8 @@ func newRadioID() string {
 	return hex.EncodeToString(b)
 }
 
-// StartRadio opens a radio. type is random, starred, lessPlayed,
-// similarTempo (id: the seed song) or tag (tag: a song_tags name, value: its
+// StartRadio opens a radio. type is random, starred, lessPlayed, similar or
+// similarTempo (both with id: the seed song) or tag (tag: a song_tags name, value: its
 // value). fromYear, toYear and genre narrow the pool for every type.
 func (s *State) StartRadio(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.requireCaller(w, r)
@@ -162,7 +168,7 @@ func (s *State) StartRadio(w http.ResponseWriter, r *http.Request) {
 	}
 	switch sess.kind {
 	case radioRandom, radioStarred, radioLessPlayed:
-	case radioSimilarTempo:
+	case radioSimilarTempo, radioSimilar:
 		id := queryFirst(r, "id")
 		if id == "" {
 			writeError(w, 10, "Required parameter is missing: id")
@@ -176,6 +182,19 @@ func (s *State) StartRadio(w http.ResponseWriter, r *http.Request) {
 		if seed == nil {
 			writeError(w, 70, "Song not found")
 			return
+		}
+		if sess.kind == radioSimilar {
+			// The pool is fixed here, so that the radio does not drift.
+			pool, err := s.similarTo(r.Context(), seed, radioSimilarPool)
+			if err != nil {
+				s.dbFailed(w, "StartRadio", err)
+				return
+			}
+			for _, p := range pool {
+				sess.pool = append(sess.pool, p.ID)
+			}
+			sess.seedID = id
+			break
 		}
 		if !seed.BPM.Valid {
 			writeError(w, 10, "The seed song has no tempo")
@@ -194,7 +213,7 @@ func (s *State) StartRadio(w http.ResponseWriter, r *http.Request) {
 		}
 		sess.tagName, sess.tagValue = name, value
 	default:
-		writeError(w, 10, "type must be random, starred, lessPlayed, similarTempo or tag")
+		writeError(w, 10, "type must be random, starred, lessPlayed, similar, similarTempo or tag")
 		return
 	}
 	sess.fromYear = intParamPtr(r, "fromYear")
@@ -283,6 +302,14 @@ func (s *State) radioCandidates(ctx context.Context, sess *radioSession, now tim
 		args = append(args, sess.seedID, lo, hi)
 		order = "ABS(s.bpm - ?) ASC, RANDOM()"
 		orderArgs = append(orderArgs, sess.seedBPM)
+	case radioSimilar:
+		b, err := json.Marshal(sess.pool)
+		if err != nil {
+			return nil, err
+		}
+		from = "json_each(?) pool JOIN songs s ON s.id = pool.value"
+		args = append(args, string(b))
+		order = "pool.key"
 	case radioTag:
 		where = append(where, "EXISTS (SELECT 1 FROM json_each(s.tags) k"+
 			" JOIN json_each(s.tags, '$.\"' || k.key || '\"') v"+

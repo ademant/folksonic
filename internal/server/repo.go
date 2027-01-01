@@ -156,7 +156,9 @@ const songCols = "s.id, s.path, s.title, s.artist, s.artist_id, s.album, s.album
 	"(SELECT json_group_array(genre ORDER BY position) FROM song_genres WHERE song_id = s.id), " +
 	// The rhythm analysis for tinysonicTempo, found through the song_values
 	// primary key inside the same query.
-	"(SELECT sv.value FROM song_values sv WHERE sv.song_id = s.id AND sv.name = 'rhythm')"
+	"(SELECT sv.value FROM song_values sv WHERE sv.song_id = s.id AND sv.name = 'rhythm'), " +
+	// The loudness for replayGain.
+	"(SELECT sv.value FROM song_values sv WHERE sv.song_id = s.id AND sv.name = 'loudness')"
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -169,7 +171,7 @@ func scanSong(s rowScanner) (models.Song, error) {
 		&v.Genre, &v.TrackNumber, &v.DiscNumber, &v.Year,
 		&v.DurationMs, &v.Bitrate, &v.Filesize, &v.Suffix, &v.ContentType, &v.CoverArt, &v.MBID, &v.Tags, &v.Created,
 		&v.TrackGain, &v.AlbumGain, &v.TrackPeak, &v.AlbumPeak, &v.BaseGain, &v.Meter, &v.BPM,
-		&v.BPMConfidence, &v.Artists, &v.AlbumArtists, &v.Genres, &v.Rhythm,
+		&v.BPMConfidence, &v.Artists, &v.AlbumArtists, &v.Genres, &v.Rhythm, &v.Loudness,
 	)
 	return v, err
 }

@@ -6,8 +6,8 @@ import (
 	"github.com/tsirysndr/tinysonic/internal/models"
 )
 
-// similarTempoWindow is the tempo tolerance for getSimilarSongs: a song is
-// similar when its BPM is within this fraction of the seed's (#145).
+// similarTempoWindow is the tempo tolerance of a similarTempo radio: a song fits
+// when its BPM is within this fraction of the seed's (#145).
 const similarTempoWindow = 0.03
 
 // GetTopSongs returns the artist's songs the caller has played most, by play
@@ -42,9 +42,8 @@ func (s *State) GetTopSongs(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, J{"topSongs": J{"song": s.songsJSON(songs, plays)}})
 }
 
-// GetSimilarSongs and GetSimilarSongs2 share one answer: songs at about the
-// seed's tempo (#145). Both take a song id; without a known BPM on the seed
-// the answer is empty rather than a guess.
+// GetSimilarSongs and GetSimilarSongs2 share one answer: songs that
+// sound like the seed (#273), see similarTo. Both take a song id.
 func (s *State) GetSimilarSongs(w http.ResponseWriter, r *http.Request) {
 	s.similarSongs(w, r, "similarSongs")
 }
@@ -74,20 +73,10 @@ func (s *State) similarSongs(w http.ResponseWriter, r *http.Request, wrap string
 		writeError(w, 70, "Song not found")
 		return
 	}
-	songs := []models.Song{}
-	if seed.BPM.Valid {
-		bpm := seed.BPM.Float64
-		songs, err = queryManySongs(ctx, s.Pool,
-			"SELECT "+songCols+" FROM songs s WHERE s.bpm IS NOT NULL AND s.id <> ? "+
-				"AND s.bpm BETWEEN ? AND ? "+
-				// Nearest tempo first; among equal tempos a song with a genre of the seed first.
-				"ORDER BY ABS(s.bpm - ?) ASC, "+
-				"s.id NOT IN (SELECT o.song_id FROM song_genres g JOIN song_genres o ON o.genre = g.genre WHERE g.song_id = ?), s.id LIMIT ?",
-			id, bpm*(1-similarTempoWindow), bpm*(1+similarTempoWindow), bpm, id, count)
-		if err != nil {
-			s.dbFailed(w, wrap, err)
-			return
-		}
+	songs, err := s.similarTo(ctx, seed, int(count))
+	if err != nil {
+		s.dbFailed(w, wrap, err)
+		return
 	}
 	plays, err := s.playsFor(ctx, caller.ID, songs)
 	if err != nil {

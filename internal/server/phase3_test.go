@@ -158,15 +158,15 @@ func TestTopSongsNeedsAnArtist(t *testing.T) {
 	}
 }
 
-// #145: similar songs are within 3 % of the seed's tempo, nearest first; the
-// seed itself and songs without a BPM are left out.
+// With only tempos known, similar songs are ordered by tempo (#145, #273); the
+// seed itself and songs of which nothing is known are left out.
 func TestSimilarSongsByTempo(t *testing.T) {
 	s, _, key := keyFixture(t)
 	for _, q := range []string{
 		"UPDATE songs SET bpm = 120 WHERE id = 'so-1'",
-		"UPDATE songs SET bpm = 121 WHERE id = 'so-2'", // within 3 %
-		"UPDATE songs SET bpm = 130 WHERE id = 'so-3'", // outside
-		"UPDATE songs SET bpm = 118 WHERE id = 'so-4'", // within 3 %, further
+		"UPDATE songs SET bpm = 121 WHERE id = 'so-2'", // nearest
+		"UPDATE songs SET bpm = 130 WHERE id = 'so-3'", // furthest
+		"UPDATE songs SET bpm = 118 WHERE id = 'so-4'", // a little further
 	} {
 		if _, err := s.Pool.Exec(q); err != nil {
 			t.Fatal(err)
@@ -174,7 +174,7 @@ func TestSimilarSongsByTempo(t *testing.T) {
 	}
 	body := getWith(t, s.routes(), "/rest/getSimilarSongs2.view?id=so-1", key, true).Body.String()
 	songs := subsonicBody(t, body)["similarSongs2"].(map[string]any)["song"]
-	assertIDs(t, "similar to so-1", idsIn(t, songs), []string{"so-2", "so-4"})
+	assertIDs(t, "similar to so-1", idsIn(t, songs), []string{"so-2", "so-4", "so-3"})
 
 	// getSimilarSongs answers under its own key.
 	body = getWith(t, s.routes(), "/rest/getSimilarSongs.view?id=so-1", key, true).Body.String()
@@ -183,12 +183,12 @@ func TestSimilarSongsByTempo(t *testing.T) {
 	}
 }
 
-// A seed without a BPM gives no songs, rather than a guess.
-func TestSimilarSongsWithoutSeedTempoIsEmpty(t *testing.T) {
+// A seed of which nothing is known gives its album and artist (#273).
+func TestSimilarSongsWithoutSeedTempo(t *testing.T) {
 	s, _, key := keyFixture(t)
 	body := getWith(t, s.routes(), "/rest/getSimilarSongs2.view?id=so-5", key, true).Body.String()
 	songs := subsonicBody(t, body)["similarSongs2"].(map[string]any)["song"]
-	assertIDs(t, "similar to a song without BPM", idsIn(t, songs), nil)
+	assertIDs(t, "similar to a song without BPM", idsIn(t, songs), []string{"so-4"})
 }
 
 // #147: updateNowPlaying reports a player's song; getNowPlaying lists the
