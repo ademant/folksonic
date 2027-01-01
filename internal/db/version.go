@@ -52,6 +52,8 @@ var migrations = []migration{
 	{"Latin spellings for the search", migrateSearchLatin},
 	{"music folders with stable IDs", migrateMusicFolders},
 	{"version of analysis results, gain from the measured loudness", migrateResultVersion},
+	{"hidden copies of songs", migrateHiddenSongs},
+	{"playlists filled by rules", migrateSmartPlaylists},
 }
 
 // migrateScanFailures adds the files the scanner could not index: no audio

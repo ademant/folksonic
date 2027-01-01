@@ -27,10 +27,15 @@ func seedParam(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return seed, true
 }
 
-// shuffled returns one page of ids in the order of seed, as a JSON list. Each ID
-// has its place by a hash of its own, so adding or removing one leaves the order
-// of the others.
+// shuffled is shuffledIDs as a JSON list, for a query.
 func shuffled(ids []string, seed string, size, offset int64) string {
+	b, _ := json.Marshal(shuffledIDs(ids, seed, size, offset)) // strings always encode
+	return string(b)
+}
+
+// shuffledIDs returns one page of ids in the order of seed. Each ID has its place
+// by a hash of its own, so adding or removing one leaves the order of the others.
+func shuffledIDs(ids []string, seed string, size, offset int64) []string {
 	type keyed struct {
 		key uint64
 		id  string
@@ -43,12 +48,12 @@ func shuffled(ids []string, seed string, size, offset int64) string {
 	slices.SortFunc(list, func(a, b keyed) int {
 		return cmp.Or(cmp.Compare(a.key, b.key), strings.Compare(a.id, b.id))
 	})
-	out := make([]string, 0, size)
-	for _, k := range pageSlice(list, page{size: size, offset: offset, set: true}) {
-		out = append(out, k.id)
+	part := pageSlice(list, page{size: size, offset: offset, set: true})
+	out := make([]string, len(part))
+	for i, k := range part {
+		out[i] = k.id
 	}
-	b, _ := json.Marshal(out) // strings always encode
-	return string(b)
+	return out
 }
 
 // repoStrings reads the first column of a query.

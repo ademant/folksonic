@@ -99,6 +99,14 @@ func (s *State) findDuplicates(ctx context.Context) ([]analysis.DuplicateGroup, 
 	return groups, len(tracks), nil
 }
 
+// duplicateGroup is a group as the API returns it, with include=songs also what
+// helps to choose the copy to keep.
+type duplicateGroup struct {
+	analysis.DuplicateGroup
+	SameAudio *bool           `json:"sameAudio,omitempty"`
+	Songs     []duplicateSong `json:"songs,omitempty"`
+}
+
 // APIDuplicates lists groups of songs that hold the same recording, by
 // audio fingerprint: GET /api/duplicates. The groups come from the last
 // background search; songs removed since then are left out.
@@ -123,33 +131,31 @@ func (s *State) APIDuplicates(w http.ResponseWriter, r *http.Request) {
 	for _, g := range groups {
 		ids = append(ids, g.SongIDs...)
 	}
-	present := map[string]bool{}
-	if len(ids) > 0 {
-		js, _ := json.Marshal(ids)
-		rows, err := s.Pool.QueryContext(r.Context(), "SELECT id FROM songs WHERE id IN (SELECT value FROM json_each(?))", string(js))
-		if err != nil {
-			writeAPIErrorCode(w, http.StatusInternalServerError, codeDatabaseError, "database error")
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				present[id] = true
-			}
-		}
+	songs, err := repoDuplicateSongs(r.Context(), s.Pool, ids)
+	if err != nil {
+		logging.Errorf("duplicates: %v", err)
+		writeAPIErrorCode(w, http.StatusInternalServerError, codeDatabaseError, "database error")
+		return
 	}
-	out := []analysis.DuplicateGroup{}
+	detailed := r.URL.Query().Get("include") == "songs"
+	out := []duplicateGroup{}
 	for _, g := range groups {
 		var keep []string
+		var list []duplicateSong
 		for _, id := range g.SongIDs {
-			if present[id] {
-				keep = append(keep, id)
+			if d, ok := songs[id]; ok {
+				keep, list = append(keep, id), append(list, d)
 			}
 		}
-		if len(keep) >= 2 {
-			out = append(out, analysis.DuplicateGroup{SongIDs: keep, Similarity: g.Similarity})
+		if len(keep) < 2 {
+			continue
 		}
+		dg := duplicateGroup{DuplicateGroup: analysis.DuplicateGroup{SongIDs: keep, Similarity: g.Similarity}}
+		if detailed {
+			same := sameAudio(list)
+			dg.SameAudio, dg.Songs = &same, list
+		}
+		out = append(out, dg)
 	}
 	writeJSON(w, http.StatusOK, J{"groups": out, "computedAt": computedAt, "fingerprints": n})
 }

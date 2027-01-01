@@ -24,6 +24,7 @@ type storedSong struct {
 	id, path      string
 	size, mtimeMs sql.NullInt64
 	hash          sql.NullString
+	keptID        string // set for a hidden copy, see hidden.go
 }
 
 func (s storedSong) hasHash() bool { return s.hash.Valid && s.hash.String != noMusicHash }
@@ -135,6 +136,14 @@ func (ix *indexer) findMoved(path string, lost *lostSongs, allowed func(storedSo
 	}
 	found = slices.DeleteFunc(found, func(s storedSong) bool { return !allowed(s) })
 	if len(found) > 1 {
+		// Of a song and its hidden copy, the song gets the file.
+		songs := map[string]bool{}
+		for _, s := range found {
+			songs[s.id] = true
+		}
+		found = slices.DeleteFunc(found, func(s storedSong) bool { return s.keptID != "" && songs[s.keptID] })
+	}
+	if len(found) > 1 {
 		found = slices.DeleteFunc(found, func(s storedSong) bool { return filepath.Base(s.path) != filepath.Base(path) })
 	}
 	if len(found) != 1 {
@@ -147,8 +156,13 @@ func (ix *indexer) findMoved(path string, lost *lostSongs, allowed func(storedSo
 // no longer where it was, or the path has a song already. mtime = 0 makes the
 // file be read again, since a title may come from the file name.
 func (ix *indexer) relocate(s storedSong, path string) bool {
-	res, err := ix.pool.Exec(`UPDATE songs SET path = ?1, mtime = 0 WHERE id = ?2 AND path = ?3
-		AND NOT EXISTS (SELECT 1 FROM songs WHERE path = ?1)`, path, s.id, s.path)
+	set := "songs SET path = ?1, mtime = 0"
+	if s.keptID != "" {
+		set = "hidden_songs SET path = ?1"
+	}
+	res, err := ix.pool.Exec("UPDATE "+set+` WHERE id = ?2 AND path = ?3
+		AND NOT EXISTS (SELECT 1 FROM songs WHERE path = ?1)
+		AND NOT EXISTS (SELECT 1 FROM hidden_songs WHERE path = ?1)`, path, s.id, s.path)
 	if err != nil {
 		logging.Errorf("moving %s to %s: %v", s.path, path, err)
 		return false
@@ -178,6 +192,12 @@ func (ix *indexer) relocateMoved(paths, complete, unread []string, confirmed boo
 	if err != nil {
 		return err
 	}
+	copies, err := hiddenCopies(ix.pool, "1=1")
+	if err != nil {
+		return err
+	}
+	// Their files are known, and they can be moved as well.
+	songs = append(songs, copies...)
 	byPath := make(map[string]storedSong, len(songs))
 	for _, s := range songs {
 		byPath[s.path] = s
@@ -202,14 +222,18 @@ func (ix *indexer) relocateMoved(paths, complete, unread []string, confirmed boo
 	known, missing := map[string]int{}, map[string]int{} // by music folder
 	for _, s := range songs {
 		root := innermostRoot(ix.roots, s.path)
-		known[root]++
+		if s.keptID == "" {
+			known[root]++
+		}
 		switch {
 		case root == "":
 			lose(s)
 		case underAny(unread, s.path) || !underAny(complete, s.path):
 		case !seen[s.path]:
 			if fileGone(s.path) {
-				missing[root]++
+				if s.keptID == "" {
+					missing[root]++
+				}
 				lose(s)
 			}
 		case s.hasHash():
@@ -246,7 +270,7 @@ func (ix *indexer) relocateMoved(paths, complete, unread []string, confirmed boo
 			lost.remove(s)
 			if from := innermostRoot(ix.roots, s.path); seen[s.path] {
 				queue = append(queue, s.path) // freed, and its file is another one
-			} else if from != "" {
+			} else if from != "" && s.keptID == "" {
 				missing[from]--
 			}
 		}

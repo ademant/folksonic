@@ -689,6 +689,47 @@ again, and counts stay when a song leaves the library. Plays do not mark songs
 as changed, so a client that syncs with `getLibraryChanges` sees a count as of
 the song's last change.
 
+### Smart playlists
+
+A smart playlist has rules instead of songs and is filled when it is read
+(extension `tinysonicSmartPlaylists`, #293). Any app lists and plays it like other
+playlists; `readonly` is `true` for it. Its name and comment can be changed
+with `updatePlaylist`, and `deletePlaylist` removes it. Changing its songs gets
+error 50.
+
+The rules are written over `/api/smart-playlists`, with an API key or a session, and
+belong to the account:
+
+```bash
+curl -H "X-Api-Key: $KEY" -H 'Content-Type: application/json' \
+  https://music.example.com/api/smart-playlists -d '{
+    "name": "Waltzes to play again",
+    "rules": {"match": "all", "order": "random", "limit": 50, "rules": [
+      {"field": "tag", "tag": "DANCE", "op": "is", "value": "Waltz"},
+      {"field": "bpm", "op": "atLeast", "value": 150},
+      {"field": "bpm", "op": "atMost", "value": 170},
+      {"field": "lastPlayed", "op": "notWithin", "value": 30}]}}'
+```
+
+| `field` | `op` | `value` |
+|---|---|---|
+| `title`, `artist`, `album`, `genre` | `is`, `isNot`, `contains` | Text; upper and lower case are the same for A–Z |
+| `tag`, with the name from `song_tags` in `tag` | `is`, `isNot` | Text |
+| `year`, `bpm`, `duration` (seconds), `rating`, `playCount` | `is`, `atLeast`, `atMost` | Number |
+| `starred` | `is` | `true` or `false` |
+| `lastPlayed`, `lastSkipped`, `added` | `within`, `notWithin` | Number of days |
+
+- `match` is `all` or `any`. `order` is `random`, `title`, `year`, `bpm`, `added`,
+  `playCount` or `lastPlayed`, with `descending`; songs without the value come
+  last. `limit` is at most 5000, and 500 when left out. There can be 50 rules.
+- Stars, ratings, plays and skips are those of the owner.
+- A song without a year, BPM, rating or date of addition matches no rule on it. One that
+  was never played was not played `within` any number of days.
+- `random` is the same for a day, so the list does not change while it is played.
+- If the rules cannot be used any more, for example because a tag was removed
+  from `song_tags`, the playlist gives an error instead of other songs.
+- The change feed reports new rules, and not that other songs match.
+
 ### Listening state
 
 **Bookmarks** (`createBookmark`, `getBookmarks`, `deleteBookmark`): one bookmark
@@ -852,7 +893,8 @@ background, first when `/api/duplicates` is asked for after a start, then after
 analysis jobs that changed values (40 s and a few hundred MB for 5,000 tracks
 on a small server; the memory is given back afterwards). Fingerprints added
 with the CLI while the server runs are included after the next job or restart.
-202 with `Retry-After` while the first search runs.
+202 with `Retry-After` while the first search runs. See
+[Merging duplicates](#merging-duplicates) for cleaning them up.
 
 Each feature is assigned to one tool in the config. A feature without a tool
 is not computed:
@@ -1024,7 +1066,8 @@ and `L'amour` finds `L’amour` (#261).
 `updatePlaylist`, `deletePlaylist`. A song is in a playlist once: adding one that is
 there is answered `ok` and changes nothing, and `tinysonicSkippedSongs` in the
 answer lists the ids not added (extension `tinysonicSkippedSongs`, #289).
-Playlists that hold a song twice from before keep it.
+Playlists that hold a song twice from before keep it. See also
+[Smart playlists](#smart-playlists).
 
 **Starring** — `star`, `unstar`. Only an existing song, album or artist can be
 starred (error 70 otherwise); `unstar` takes any id, so old entries can be
@@ -1046,6 +1089,32 @@ songLyrics); see *Lyrics*.
 lookups).
 
 `GET /` returns a plain-text index of every endpoint and its query params.
+
+### Merging duplicates
+
+On the library page, or with `POST /api/duplicates/merge`, a librarian merges the
+copies of a recording into the one to keep (#288). In one step, for every
+account:
+
+- Stars, playlist entries, plays, skips, bookmarks and queue entries move to the
+  kept song. Play counts are added up.
+- A rating or a tapped BPM moves only if the kept song has none.
+- A playlist that held both copies keeps its length and now holds the kept song
+  twice. The dry run and the answer count these playlists.
+- The star of an album moves along when all its songs were merged into one other
+  album. Otherwise it is lost with the album, and counted in `starsLost`.
+
+**Merging cannot be undone**, except from a backup of the database. A dry run
+(`"dryRun": true`, and always before the page asks) reports what would change.
+
+No file is deleted. The answer lists the files of the merged copies, which you can
+delete. Until then they are **hidden**: in no list, album or search, also after new
+tags or a move. A file whose audio is replaced is a new song again. What an app sends
+for the old ID counts for the kept song. `GET /api/duplicates/hidden` lists the hidden
+copies, and `POST /api/duplicates/show` makes one a song again, without user data.
+
+If the file of the kept song is deleted instead, a hidden copy takes its place: the
+song keeps its ID and all user data and plays the other file.
 
 ### Offline analysis
 
@@ -1479,7 +1548,7 @@ The JSON endpoints below are described in [`docs/openapi.yaml`](docs/openapi.yam
 | POST | `/api/oidc/begin` | none (`link` needs user) | Start single sign-on. Body: `mode` (`signin`, `link` or `invite`), `client` (`web` or `app`), and `invite` and `username` for `invite`. Returns the provider's `url` |
 | GET | `/api/oidc/callback` | state | Provider redirect target. Ends in the sign-in page with a one-time code, or with an error |
 | POST | `/api/oidc/exchange` | one-time code | Trade the code for a session `token` (web) or a device `apiKey` (app) |
-| GET | `/library` | page | Library page for librarians: statistics, rescan, BPM calculation |
+| GET | `/library` | page | Library page for librarians: statistics, rescan, BPM calculation, duplicates |
 | GET | `/api/library/stats` | session | Totals, BPM coverage (tag / calculated / missing), last scan, running scan or job, ffmpeg availability, analysis assignments and tool availability |
 | POST | `/api/library/scan` | session | Rescan the music folders, optionally with `{"confirmRemovals": true}` to [remove many missing songs](#missing-and-deleted-files) (409 while a scan or job runs) |
 | POST | `/api/library/bpm` | session | Start BPM calculation with the tool assigned to `bpm`, body `{"mode": "missing"}` or `{"mode": "all"}` (all also recalculates; 503 when the tool is not available) |
@@ -1490,7 +1559,13 @@ The JSON endpoints below are described in [`docs/openapi.yaml`](docs/openapi.yam
 | GET | `/api/analysis?id=` | user | Stored analysis of one track; see [Track analysis](#track-analysis) |
 | GET | `/api/analysis/jobs` | librarian session or granted key | Job list for an offline folksentia run; see [Analysis over the API](#analysis-over-the-api) |
 | POST | `/api/analysis/results` | librarian session or granted key | Import folksentia's result lines; see [Analysis over the API](#analysis-over-the-api) |
-| GET | `/api/duplicates` | user | Groups of songs with matching audio fingerprints; see [Track analysis](#track-analysis) |
+| GET | `/api/duplicates` | user | Groups of songs with matching audio fingerprints, with `?include=songs` also their format, size and path; see [Track analysis](#track-analysis) |
+| POST | `/api/duplicates/merge` | librarian session | Merge songs into the one to keep, body `{"keep": "so-…", "merge": ["so-…"], "dryRun": true}`; see [Merging duplicates](#merging-duplicates) |
+| GET | `/api/duplicates/hidden` | librarian session | The hidden copies and the songs they were merged into |
+| POST | `/api/duplicates/show` | librarian session | Make a hidden copy a song again, body `{"id": "so-…"}` (409 when its file is gone) |
+| GET, POST | `/api/smart-playlists` | user | List own smart playlists, or create one; see [Smart playlists](#smart-playlists) |
+| GET, PUT | `/api/smart-playlists/{id}` | user | Read one with its number of songs, or replace its rules |
+| POST | `/api/smart-playlists/preview` | user | Count the songs of rules without storing them |
 | GET | `/api/oidc/identities` | session | List linked identities |
 | DELETE | `/api/oidc/identities/{id}` | session | Unlink an identity. Refused (409) when it is the account's last sign-in method |
 
