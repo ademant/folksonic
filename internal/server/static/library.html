@@ -69,6 +69,26 @@
     </table>
     <button id="retryFailed" class="secondary">Retry listed tracks</button>
   </section>
+
+  <section aria-labelledby="h-dups">
+    <h2 id="h-dups">Duplicates</h2>
+    <p>Songs that hold the same recording, found by their audio fingerprint. Merging moves the stars, playlist entries, ratings and plays of every user to the song you keep, and hides the others. No file is deleted: you can delete the files of the hidden copies yourself. The same recording can be on an album and on a compilation on purpose; leave those as they are.</p>
+    <button id="loadDups" class="secondary">Show duplicates</button>
+    <p id="dupCount" hidden></p>
+    <div id="dupGroups"></div>
+    <button id="moreDups" class="secondary" hidden>Show more</button>
+    <div id="mergeResult" hidden>
+      <p id="mergeText"></p>
+      <ul id="mergeFiles"></ul>
+    </div>
+    <h3>Hidden copies</h3>
+    <button id="loadHidden" class="secondary">Show hidden copies</button>
+    <p id="hiddenCount" hidden></p>
+    <table class="failed" id="hiddenTable" hidden>
+      <thead><tr><th scope="col">Copy</th><th scope="col">Kept song</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead>
+      <tbody id="hiddenBody"></tbody>
+    </table>
+  </section>
 </main>
 <script src="static/library.js"></script>
 </body>

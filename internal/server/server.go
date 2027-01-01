@@ -147,7 +147,12 @@ func (s *State) lookupSong(ctx context.Context, id string) (path, contentType st
 		return "", "", false, err
 	}
 	if song == nil {
-		return "", "", false, nil
+		// A signed URL for a song that was merged into another one (#288).
+		kept, err := repoMergedInto(ctx, s.Pool, []string{id})
+		if err != nil || kept[id] == "" {
+			return "", "", false, err
+		}
+		return s.lookupSong(ctx, kept[id])
 	}
 	s.cacheSong(gen, id, songRef{Path: song.Path, ContentType: song.ContentType})
 	return song.Path, song.ContentType, true, nil
@@ -550,7 +555,7 @@ func (s *State) routes() http.Handler {
 	// (audio, images), which minimal mode and Vary: Prefer do not apply to.
 	// Each takes GET and POST, HEAD too unless it changes state (#192).
 	registerRaw := func(name string, h http.HandlerFunc) {
-		h = restMethods(name, h)
+		h = restMethods(name, s.followMerged(h))
 		mux.HandleFunc("/rest/"+name, h)
 		mux.HandleFunc("/rest/"+name+".view", h)
 	}
@@ -712,6 +717,14 @@ func (s *State) routes() http.Handler {
 	mux.HandleFunc("GET /api/analysis/jobs", s.APIAnalysisJobs)
 	mux.HandleFunc("POST /api/analysis/results", s.APIAnalysisResults) // resultsPath
 	mux.HandleFunc("GET /api/duplicates", s.APIDuplicates)
+	mux.HandleFunc("POST /api/duplicates/merge", s.APIDuplicatesMerge)
+	mux.HandleFunc("GET /api/duplicates/hidden", s.APIDuplicatesHidden)
+	mux.HandleFunc("POST /api/duplicates/show", s.APIDuplicatesShow)
+	mux.HandleFunc("GET /api/smart-playlists", s.APISmartPlaylists)
+	mux.HandleFunc("POST /api/smart-playlists", s.APISmartCreate)
+	mux.HandleFunc("POST /api/smart-playlists/preview", s.APISmartPreview)
+	mux.HandleFunc("GET /api/smart-playlists/{id}", s.APISmartGet)
+	mux.HandleFunc("PUT /api/smart-playlists/{id}", s.APISmartUpdate)
 	mux.HandleFunc("POST /api/library/jobs/cancel", s.APILibraryCancel)
 	return apiFallback(mux)
 }

@@ -87,7 +87,7 @@ make no Last.fm or other external lookups.
 - `search2`, `search3`
 
 **Playlists**
-- `getPlaylists`, `getPlaylist`, `createPlaylist`, `updatePlaylist`, `deletePlaylist` (a song is not added twice, see tinysonicSkippedSongs under *Vendor extensions*)
+- `getPlaylists`, `getPlaylist`, `createPlaylist`, `updatePlaylist`, `deletePlaylist` (a song is not added twice, see tinysonicSkippedSongs under *Vendor extensions*; smart playlists are marked readonly)
 
 **Starring**
 - `star`, `unstar`
@@ -192,6 +192,7 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 
 | Extension | What it adds |
 |---|---|
+| `tinysonicSmartPlaylists` v1 | Playlists filled by rules, which are edited over `/api/smart-playlists`. `getPlaylists` and `getPlaylist` return them like others with `readonly: true`; changing their songs gets error 50 (#293). |
 | `tinysonicSkippedSongs` v1 | `createPlaylist` and `updatePlaylist` do not add a song that is in the playlist already, or twice in one call. The answer is `ok` and lists the ids not added in `tinysonicSkippedSongs`; absent when all were added. `createPlaylist` with `playlistId` keeps a song as often as the playlist held it before (#289). |
 | `tinysonicPaging` v1, v2 | Version 2: `seed` (up to 64 characters) on `getRandomSongs` and the album list type `random` gives an order that depends only on the seed, so `offset` works there (#286). `size` (max 500) / `offset` on every list endpoint and nested list; aliases on `getSongsByGenre`, `search2/3`, `getStarred(2)` (standard parameters win); `X-Total-Count` or `X-Total-Count-Artist`/`-Album`/`-Song` on every response; `HEAD` returns the headers only; stable order with id as tie-breaker. |
 | `tinysonicLibraryInfo` v1 | Endpoint `tinysonicLibraryInfo`: `artists`, `albums`, `songs`, `duration`, `lastModified` (last library change). |

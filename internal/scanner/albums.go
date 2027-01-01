@@ -390,7 +390,12 @@ func freeID(tx *sql.Tx, table string, derive func(string) string, s string) (str
 	id := derive(s)
 	for i := 2; ; i++ {
 		var n int
-		if err := tx.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE id = ?", id).Scan(&n); err != nil || n == 0 {
+		q := "SELECT COUNT(*) FROM " + table + " WHERE id = ?1"
+		if table == "songs" {
+			// The ID of a hidden copy still leads to the song it was merged into.
+			q = "SELECT (" + q + ") + (SELECT COUNT(*) FROM hidden_songs WHERE id = ?1)"
+		}
+		if err := tx.QueryRow(q, id).Scan(&n); err != nil || n == 0 {
 			return id, err
 		}
 		id = derive(fmt.Sprintf("%s\x00%d", s, i))

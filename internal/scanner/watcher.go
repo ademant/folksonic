@@ -110,7 +110,12 @@ func (w *watcher) lost() *lostSongs {
 			logging.Errorf("watch: songs at %s: %v", p, err)
 			continue
 		}
-		for _, s := range songs {
+		copies, err := hiddenCopies(w.pool, `path = ? OR path LIKE ? ESCAPE '\'`, p, likePrefix(p))
+		if err != nil {
+			logging.Errorf("watch: hidden copies at %s: %v", p, err)
+			continue
+		}
+		for _, s := range append(songs, copies...) {
 			if fileGone(s.path) {
 				lost.add(s)
 			}
@@ -147,7 +152,7 @@ func (w *watcher) applyMarker(dir string) {
 		return
 	}
 	paths = slices.DeleteFunc(paths, func(p string) bool { return !w.progress.rules.excluded(w.roots, p) })
-	if n := removeSongs(w.pool, paths, w.progress); n > 0 {
+	if n := w.removeSongs(paths); n > 0 {
 		logging.Infof("watch: %s is excluded by %s; removed its %d songs", dir, ignoreMarker, n)
 	}
 }
@@ -247,6 +252,13 @@ func (w *watcher) handleRemoved(paths []string) {
 	}
 	// First, so a renamed album's star is not removed with its last old song.
 	w.settle()
+	var kept []string
+	defer func() {
+		// Last: a song that is removed here may go on with such a copy.
+		if err := w.pruneHiddenBelow(paths, kept); err != nil {
+			logging.Errorf("watch: hidden copies: %v", err)
+		}
+	}()
 	for root, missing := range gone {
 		known, err := songPathsUnder(w.pool, root)
 		if err != nil {
@@ -257,10 +269,23 @@ func (w *watcher) handleRemoved(paths []string) {
 			b := BlockedRemoval{Folder: root, Missing: len(missing), Known: len(known)}
 			logBlocked(b)
 			w.progress.addBlocked(b)
+			kept = append(kept, root)
 			continue
 		}
-		removeSongs(w.pool, missing, w.progress)
+		w.removeSongs(missing)
 	}
+}
+
+// pruneHiddenBelow is pruneHidden for the hidden copies at and below paths.
+func (w *watcher) pruneHiddenBelow(paths, keep []string) error {
+	for _, p := range paths {
+		if fileGone(p) {
+			if err := w.pruneHidden([]string{p}, keep); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // follow gives the song whose file was moved to path, and the others of its
@@ -269,7 +294,7 @@ func (w *watcher) follow(path string) {
 	w.moving.Lock()
 	defer w.moving.Unlock()
 	var known int
-	if err := w.pool.QueryRow("SELECT COUNT(*) FROM songs WHERE path = ?", path).Scan(&known); err != nil {
+	if err := w.pool.QueryRow("SELECT (SELECT COUNT(*) FROM songs WHERE path = ?1) + (SELECT COUNT(*) FROM hidden_songs WHERE path = ?1)", path).Scan(&known); err != nil {
 		logging.Errorf("watch: looking up %s: %v", path, err)
 		return
 	}
@@ -407,10 +432,25 @@ func DeletePath(pool *sql.DB, path string) (string, error) {
 		return "", err
 	}
 	defer tx.Rollback()
+	songID, err := deleteSong(tx, path)
+	if err != nil || songID == "" {
+		return "", err
+	}
+	if err := markModified(tx); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	logging.Infof("removed %s from the library", path)
+	return songID, nil
+}
 
+// deleteSong is DeletePath inside tx.
+func deleteSong(tx *sql.Tx, path string) (string, error) {
 	var songID, albumID string
 	var group sql.NullString
-	err = tx.QueryRow(
+	err := tx.QueryRow(
 		"SELECT id, album_id, album_group FROM songs WHERE path = ?", path,
 	).Scan(&songID, &albumID, &group)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -454,13 +494,6 @@ func DeletePath(pool *sql.DB, path string) (string, error) {
 			return "", err
 		}
 	}
-	if err := markModified(tx); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	logging.Infof("removed %s from the library", path)
 	return songID, nil
 }
 

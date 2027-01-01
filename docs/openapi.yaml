@@ -53,6 +53,11 @@ tags:
       OpenSubsonic extension `tinysonicAnalysis`; version 2 adds the
       fingerprint object and `/api/duplicates`, version 3 the onsets,
       rhythm and spectral objects.
+  - name: Smart playlists
+    description: >-
+      Playlists that are filled by rules when they are read, each account's own.
+      Apps list and play them with the Subsonic endpoints, marked `readonly`.
+      Advertised as the OpenSubsonic extension `tinysonicSmartPlaylists`.
 components:
   securitySchemes:
     bearerAuth:
@@ -90,6 +95,46 @@ components:
       schema:
         type: string
   schemas:
+    SmartRules:
+      type: object
+      required: [rules]
+      additionalProperties: false
+      properties:
+        match: {type: string, enum: [all, any], default: all}
+        rules:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [field, op, value]
+            additionalProperties: false
+            properties:
+              field: {type: string, enum: [title, artist, album, genre, tag, year, bpm, duration, rating, playCount, starred, lastPlayed, lastSkipped, added]}
+              tag: {type: string, description: 'For the field `tag`: a name from `song_tags`.'}
+              op:
+                type: string
+                enum: [is, isNot, contains, atLeast, atMost, within, notWithin]
+                description: >-
+                  Texts take `is`, `isNot` and `contains` (a tag not
+                  `contains`), numbers `is`, `atLeast` and `atMost`, starred
+                  `is`, times `within` and `notWithin` a number of days.
+              value: {description: A text, a number or a boolean.}
+        order: {type: string, enum: [random, title, year, bpm, added, playCount, lastPlayed], default: title}
+        descending: {type: boolean, default: false}
+        limit: {type: integer, minimum: 1, maximum: 5000, default: 500}
+    SmartPlaylist:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        comment: {type: [string, 'null']}
+        created: {type: string, format: date-time}
+        changed: {type: string, format: date-time}
+        rules: {$ref: '#/components/schemas/SmartRules'}
+        songCount: {type: integer, description: Not in the list of smart playlists.}
+        duration: {type: integer, description: Seconds. Not in the list of smart playlists.}
+        error: {type: string, description: Why the stored rules cannot be used any more.}
     LibraryJob:
       type: object
       description: >-
@@ -2445,6 +2490,11 @@ paths:
         start (answered 202 with Retry-After until it is done) and again
         after analysis jobs that changed values; songs removed since then
         are left out.
+      parameters:
+        - name: include
+          in: query
+          schema: {type: string, enum: [songs]}
+          description: With `songs`, each group also has `sameAudio` and `songs`, to choose the copy to keep.
       responses:
         '200':
           description: The groups.
@@ -2460,6 +2510,22 @@ paths:
                       properties:
                         songIds: {type: array, items: {type: string}, minItems: 2}
                         similarity: {type: number, minimum: 0, maximum: 1, description: 1 − bit error rate of the least similar matched pair in the group.}
+                        sameAudio: {type: boolean, description: Whether the encoded audio of all songs is identical, apart from their tags. Only with `include=songs`.}
+                        songs:
+                          type: array
+                          description: Only with `include=songs`.
+                          items:
+                            type: object
+                            properties:
+                              id: {type: string}
+                              title: {type: string}
+                              artist: {type: string}
+                              album: {type: string}
+                              path: {type: string}
+                              suffix: {type: string}
+                              bitRate: {type: integer, description: kbps}
+                              size: {type: integer, description: Bytes.}
+                              duration: {type: integer, description: Seconds.}
                   computedAt: {type: string, format: date-time}
                   fingerprints: {type: integer, description: Fingerprints compared.}
         '202':
@@ -2469,6 +2535,244 @@ paths:
               schema: {type: integer}
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /api/duplicates/merge:
+    post:
+      security:
+        - bearerAuth: []
+      tags: [Library]
+      summary: Merge copies of a song into the one to keep
+      description: >-
+        Librarians only. Moves the stars, playlist entries, plays, skips,
+        ratings, tapped tempos, bookmarks and queue entries of every account to
+        the kept song, and hides the others. All or nothing. No file is deleted.
+        It cannot be undone; `/api/duplicates/show` brings a copy back without
+        its data.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keep, merge]
+              properties:
+                keep: {type: string, description: ID of the song to keep.}
+                merge: {type: array, minItems: 1, items: {type: string}, description: IDs of the songs to merge into it.}
+                dryRun: {type: boolean, default: false, description: Only report what would change.}
+      responses:
+        '200':
+          description: What changed, or would change.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dryRun: {type: boolean}
+                  result:
+                    type: object
+                    properties:
+                      keep: {type: string}
+                      merged:
+                        type: array
+                        description: The hidden copies, whose files can be deleted.
+                        items:
+                          type: object
+                          properties:
+                            id: {type: string}
+                            path: {type: string}
+                      stars: {type: integer}
+                      playlistEntries: {type: integer}
+                      playlists: {type: integer, description: Playlists with such entries.}
+                      playlistsWithBoth: {type: integer, description: Playlists that held several of the songs and now hold the kept one several times.}
+                      plays: {type: integer}
+                      skips: {type: integer}
+                      ratings: {type: integer}
+                      tappedBpm: {type: integer}
+                      bookmarks: {type: integer}
+                      queueEntries: {type: integer}
+                      starsLost: {type: integer, description: Stars of albums and artists of which nothing is left and that no single other album takes over.}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/duplicates/hidden:
+    get:
+      security:
+        - bearerAuth: []
+      tags: [Library]
+      summary: The hidden copies
+      description: Librarians only. Title, artist and album are those at the time of the merge.
+      responses:
+        '200':
+          description: The copies, the last one hidden first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  songs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        path: {type: string}
+                        title: {type: string}
+                        artist: {type: string}
+                        album: {type: string}
+                        suffix: {type: string}
+                        bitRate: {type: integer}
+                        duration: {type: integer}
+                        size: {type: integer}
+                        hiddenAt: {type: string, format: date-time}
+                        keptId: {type: string}
+                        keptPath: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/duplicates/show:
+    post:
+      security:
+        - bearerAuth: []
+      tags: [Library]
+      summary: Make a hidden copy a song again
+      description: Librarians only. The song has its old ID and no user data; what was merged stays with the kept song.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string}
+      responses:
+        '200':
+          description: It is in the library again.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/smart-playlists:
+    get:
+      tags: [Smart playlists]
+      summary: The caller's smart playlists with their rules
+      responses:
+        '200':
+          description: The playlists. One whose stored rules are not valid any more has an `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlists: {type: array, items: {$ref: '#/components/schemas/SmartPlaylist'}}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Smart playlists]
+      summary: Create a smart playlist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, rules]
+              properties:
+                name: {type: string, maxLength: 200}
+                comment: {type: string}
+                rules: {$ref: '#/components/schemas/SmartRules'}
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SmartPlaylist'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/smart-playlists/preview:
+    post:
+      tags: [Smart playlists]
+      summary: Count the songs of rules without storing them
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rules]
+              properties:
+                rules: {$ref: '#/components/schemas/SmartRules'}
+      responses:
+        '200':
+          description: The numbers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  songCount: {type: integer}
+                  duration: {type: integer, description: Seconds.}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/smart-playlists/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The playlist's ID, as in `getPlaylists`. Delete it with `deletePlaylist`.
+        schema: {type: string}
+    get:
+      tags: [Smart playlists]
+      summary: One smart playlist of the caller
+      responses:
+        '200':
+          description: The playlist.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SmartPlaylist'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Smart playlists]
+      summary: Replace the rules
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rules]
+              properties:
+                name: {type: string, maxLength: 200, description: Unchanged when left out.}
+                comment: {type: string, description: Unchanged when left out.}
+                rules: {$ref: '#/components/schemas/SmartRules'}
+      responses:
+        '200':
+          description: Changed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SmartPlaylist'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/library/jobs/cancel:
     post:
       security:

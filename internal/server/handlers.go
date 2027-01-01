@@ -1479,9 +1479,21 @@ func (s *State) GetPlaylists(w http.ResponseWriter, r *http.Request) {
 		s.dbFailed(w, "GetPlaylists", err)
 		return
 	}
+	smart, err := s.smartTotals(r.Context(), caller.ID, playlists)
+	if err != nil {
+		s.dbFailed(w, "GetPlaylists", err)
+		return
+	}
 	out := make([]J, 0, len(playlists))
 	for i := range playlists {
-		out = append(out, playlistJSON(&playlists[i], totals[playlists[i].ID]))
+		id := playlists[i].ID
+		if t, ok := smart[id]; ok {
+			j := playlistJSON(&playlists[i], t)
+			j["readonly"] = true // from OpenSubsonic: its songs follow from rules (#293)
+			out = append(out, j)
+			continue
+		}
+		out = append(out, playlistJSON(&playlists[i], totals[id]))
 	}
 	writeOK(w, J{"playlists": J{"playlist": out}})
 }
@@ -1506,9 +1518,9 @@ func (s *State) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 70, "Playlist not found")
 		return
 	}
-	songs, err := repoPlaylistSongs(r.Context(), s.Pool, id)
+	songs, smart, err := s.playlistSongs(r.Context(), caller.ID, id)
 	if err != nil {
-		s.dbFailed(w, "GetPlaylist", err)
+		s.playlistReadFailed(w, "GetPlaylist", err)
 		return
 	}
 	setTotal(w, len(songs))
@@ -1529,20 +1541,12 @@ func (s *State) GetPlaylist(w http.ResponseWriter, r *http.Request) {
 	for _, sg := range paged {
 		entry = append(entry, s.songToChild(sg, plays))
 	}
-	writeOK(w, J{
-		"playlist": J{
-			"id":        pl.ID,
-			"name":      pl.Name,
-			"comment":   nsToAny(pl.Comment),
-			"songCount": len(songs),
-			"duration":  durMs / 1000,
-			"public":    false, // playlists are private to their owner (#190)
-			"created":   pl.CreatedAt,
-			"changed":   pl.UpdatedAt,
-			"coverArt":  nil,
-			"entry":     entry,
-		},
-	})
+	out := playlistJSON(pl, playlistTotals{songs: int64(len(songs)), durationMs: durMs})
+	out["entry"] = entry
+	if smart {
+		out["readonly"] = true
+	}
+	writeOK(w, J{"playlist": out})
 }
 
 func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
@@ -1585,6 +1589,11 @@ func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		if err != nil || len(songIDs) == 0 {
 			return err
 		}
+		if rules, err := repoSmartRules(ctx, tx, id); err != nil {
+			return err
+		} else if rules != nil {
+			return errSmartReadonly
+		}
 		// Apps send the whole list to reorder it. What was in an old playlist
 		// twice may stay twice.
 		before, err := repoPlaylistSongIDs(ctx, tx, id)
@@ -1595,6 +1604,10 @@ func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		return repoReplacePlaylistSongs(ctx, tx, id, songIDs)
 	})
 	if err != nil {
+		if errors.Is(err, errSmartReadonly) {
+			writeError(w, 50, err.Error())
+			return
+		}
 		s.dbFailed(w, "createPlaylist", err)
 		return
 	}
@@ -1604,9 +1617,9 @@ func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		s.dbFailed(w, "createPlaylist", fmt.Errorf("playlist %s missing after commit: %v", id, err))
 		return
 	}
-	songs, err := repoPlaylistSongs(ctx, s.Pool, id)
+	songs, smart, err := s.playlistSongs(ctx, caller.ID, id)
 	if err != nil {
-		s.dbFailed(w, "CreatePlaylist", err)
+		s.playlistReadFailed(w, "CreatePlaylist", err)
 		return
 	}
 	var durMs int64
@@ -1620,20 +1633,12 @@ func (s *State) CreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		durMs += sg.DurationMs
 		entry = append(entry, s.songToChild(sg, plays))
 	}
-	writeOK(w, skippedSongs(J{
-		"playlist": J{
-			"id":        pl.ID,
-			"name":      pl.Name,
-			"comment":   nsToAny(pl.Comment),
-			"songCount": len(entry),
-			"duration":  durMs / 1000,
-			"public":    false, // playlists are private to their owner (#190)
-			"created":   pl.CreatedAt,
-			"changed":   pl.UpdatedAt,
-			"coverArt":  nil,
-			"entry":     entry,
-		},
-	}, skipped))
+	out := playlistJSON(pl, playlistTotals{songs: int64(len(entry)), durationMs: durMs})
+	out["entry"] = entry
+	if smart {
+		out["readonly"] = true
+	}
+	writeOK(w, skippedSongs(J{"playlist": out}, skipped))
 }
 
 // withoutRepeats splits ids into those to store and those that would repeat a song
@@ -1699,6 +1704,13 @@ func (s *State) UpdatePlaylist(w http.ResponseWriter, r *http.Request) {
 	// of the playlist before this call, so they run before the additions.
 	var skipped []string
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if len(idx) > 0 || len(queryAll(r, "songIdToAdd")) > 0 {
+			if rules, err := repoSmartRules(ctx, tx, id); err != nil {
+				return err
+			} else if rules != nil {
+				return errSmartReadonly
+			}
+		}
 		if v, ok := singleParam(r, "name"); ok {
 			if err := repoRenamePlaylist(ctx, tx, caller.ID, id, v, now); err != nil {
 				return err
@@ -1740,6 +1752,10 @@ func (s *State) UpdatePlaylist(w http.ResponseWriter, r *http.Request) {
 		return repoAppendPlaylistSongs(ctx, tx, id, add)
 	})
 	if err != nil {
+		if errors.Is(err, errSmartReadonly) {
+			writeError(w, 50, err.Error())
+			return
+		}
 		s.dbFailed(w, "updatePlaylist", err)
 		return
 	}

@@ -126,6 +126,7 @@ type indexer struct {
 	progress  *Progress
 	retags    retagLog
 	folders   map[string]folderFiles // set during a scan, see folder
+	ids       map[string]string      // IDs for new songs, by path, see ShowHidden
 
 	mu     sync.Mutex
 	hashes map[string]string // music hashes calculated for moves, by path
@@ -215,7 +216,14 @@ func Scan(pool *sql.DB, roots []string, coversDir string, songTags []string, pro
 	}
 	progress.setBlocked(blocked)
 	stats.Blocked = blocked
-	stats.Pruned = removeSongs(pool, gone, progress)
+	stats.Pruned = ix.removeSongs(gone)
+	keep := unreadRoots
+	for _, b := range blocked {
+		keep = append(keep, b.Folder)
+	}
+	if err := ix.pruneHidden(prunedRoots, keep); err != nil {
+		logging.Errorf("scan: hidden copies: %v", err)
+	}
 	if err := removeUnusedCovers(pool, coversDir, progress); err != nil {
 		logging.Errorf("scan: removing unused covers: %v", err)
 	}
@@ -249,6 +257,32 @@ func countOutside(pool *sql.DB, roots []string) int {
 		}
 	}
 	return n
+}
+
+// removeSongs removes the songs at paths, except for those that go on with the file
+// of a hidden copy (#288). It returns how many were removed.
+func (ix *indexer) removeSongs(paths []string) int {
+	var gone []string
+	took := false
+	for _, p := range paths {
+		switch what, err := ix.takeCopy(p); {
+		case err != nil:
+			logging.Errorf("remove %s: %v", p, err)
+		case what == tookCopy:
+			took = true
+		case what == copyAway:
+			logging.Warnf("%s is gone; the song is kept, since the folder of its hidden copy looks unmounted", p)
+		default:
+			gone = append(gone, p)
+		}
+	}
+	if took {
+		// The copy may be in another album.
+		if err := ix.retags.settle(ix.pool); err != nil {
+			logging.Errorf("removing empty albums and artists: %v", err)
+		}
+	}
+	return removeSongs(ix.pool, gone, ix.progress)
 }
 
 // removeSongs removes the songs at paths, along with any album or artist left
@@ -400,7 +434,10 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 			return resultSkipped, oldID, nil
 		}
 	case errors.Is(err, sql.ErrNoRows):
-		// new file
+		// A new file, or a hidden copy (#288).
+		if hidden, err := ix.isHidden(path, meta); err != nil || hidden {
+			return resultSkipped, "", err
+		}
 	default:
 		return 0, "", err
 	}
@@ -437,7 +474,7 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 			recordFailure(pool, path, filesize, mtimeMs, ctime, errVideo)
 			// Versions before #281 added videos as songs.
 			if oldID != "" {
-				removeSongs(pool, []string{path}, ix.progress)
+				ix.removeSongs([]string{path})
 			}
 			return resultFailed, oldID, fmt.Errorf("%w: files with a video track are left out", errVideo)
 		}
@@ -508,7 +545,14 @@ func (ix *indexer) process(path string) (processResult, string, error) {
 	}
 	existed := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
-		songID, err = freeID(tx, "songs", SongID, path)
+		// It may have been merged while the file was read.
+		var hidden int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM hidden_songs WHERE path = ?", path).Scan(&hidden); err != nil || hidden > 0 {
+			return resultSkipped, "", err
+		}
+		if songID, err = ix.ids[path], nil; songID == "" {
+			songID, err = freeID(tx, "songs", SongID, path)
+		}
 	}
 	if err != nil {
 		return 0, "", err
