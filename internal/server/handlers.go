@@ -1151,7 +1151,12 @@ func (s *State) GetCoverArt(w http.ResponseWriter, r *http.Request) {
 	served := full
 	if step, ok := coverStep(requestedSize(r)); ok {
 		// A failed resize serves the original, so a cover is never lost to it (#231).
-		if p, err := sizedCover(s.CoversDir, filename, step); err != nil {
+		if p, err := sizedCover(s.CoversDir, filename, step); errors.Is(err, ErrCoverBusy) {
+			// The render slots are full: refuse rather than decode another image (#252).
+			w.Header().Set("Retry-After", "5")
+			writeErrorStatus(w, http.StatusServiceUnavailable, 0, "Too many covers are being resized; try again shortly")
+			return
+		} else if err != nil {
 			logging.Errorf("GetCoverArt %s: sized copy: %v", id, err)
 		} else {
 			served = p

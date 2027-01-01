@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	_ "image/gif" // GIF decoding (first frame)
 
@@ -80,24 +83,103 @@ func sizedCover(coversDir, filename string, step int) (string, error) {
 		}
 	}
 
-	img, err := renderCover(src, step)
+	err = renderOnce(src+"|"+strconv.Itoa(step), func() error {
+		return renderSized(src, dir, base, stamp, step)
+	})
+	if errors.Is(err, ErrCoverBusy) {
+		return "", err
+	}
 	if err != nil {
 		logging.Warnf("cover %s: resize to %d failed, serving the original: %v", filename, step, err)
 		return src, nil
+	}
+	// Another request may have rendered the same cover; either way the file is
+	// now on disk under one of the two extensions.
+	for _, ext := range []string{"jpg", "png"} {
+		if p := filepath.Join(dir, stamp+"."+ext); fileExists(p) {
+			return p, nil
+		}
+	}
+	return src, nil
+}
+
+// renderSized renders the sized copy of src and writes it under dir.
+func renderSized(src, dir, base, stamp string, step int) error {
+	img, err := renderCover(src, step)
+	if err != nil {
+		return err
 	}
 	ext := "jpg"
 	if hasTransparency(img) {
 		ext = "png"
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return err
 	}
 	final := filepath.Join(dir, stamp+"."+ext)
 	if err := writeSized(dir, final, img, ext); err != nil {
-		return "", err
+		return err
 	}
 	removeStaleSized(dir, base, step, filepath.Base(final))
-	return final, nil
+	return nil
+}
+
+// Cover renders run at most coverRenderSlots at a time (#252). A render
+// decodes the whole image, up to about 200 MiB for a 25-megapixel cover. A
+// request that cannot get a slot within coverRenderWait gets ErrCoverBusy. Two
+// requests for the same cover and step share one render.
+const (
+	coverRenderSlots = 2
+	coverRenderWait  = 2 * time.Second
+)
+
+// ErrCoverBusy means the render slots were full for coverRenderWait.
+var ErrCoverBusy = errors.New("cover renders are busy")
+
+type renderFlight struct {
+	done chan struct{}
+	err  error
+}
+
+var (
+	renderSlots   = make(chan struct{}, coverRenderSlots)
+	renderMu      sync.Mutex
+	renderFlights = map[string]*renderFlight{}
+)
+
+// renderOnce runs fn for key, unless a render for key is already running: then
+// it waits for that render and returns its result.
+func renderOnce(key string, fn func() error) error {
+	renderMu.Lock()
+	if f, ok := renderFlights[key]; ok {
+		renderMu.Unlock()
+		<-f.done
+		return f.err
+	}
+	f := &renderFlight{done: make(chan struct{})}
+	renderFlights[key] = f
+	renderMu.Unlock()
+
+	f.err = runInSlot(fn)
+
+	renderMu.Lock()
+	delete(renderFlights, key)
+	renderMu.Unlock()
+	close(f.done)
+	return f.err
+}
+
+// runInSlot waits for a render slot for at most coverRenderWait and runs fn in it.
+func runInSlot(fn func() error) error {
+	t := time.NewTimer(coverRenderWait)
+	defer t.Stop()
+	select {
+	case renderSlots <- struct{}{}:
+	case <-t.C:
+		return ErrCoverBusy
+	}
+	defer func() { <-renderSlots }()
+	return fn()
 }
 
 // decodeConfig reads the size and format of an image without decoding it.
