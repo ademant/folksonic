@@ -41,6 +41,7 @@ var migrations = []migration{
 	{"personal song BPM", migrateUserBpms},
 	{"tap spread with personal song BPM", migrateUserBpmDeviations},
 	{"tap pattern with personal song BPM", migrateUserBpmPatterns},
+	{"half-beat steps in tap patterns", migrateUserBpmSteps},
 	{"client-reported skips", migrateSkipEvents},
 }
 
@@ -425,6 +426,21 @@ func migrateUserBpmPatterns(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// migrateUserBpmSteps adds the steps per beat of a tap pattern (#230): 1 for
+// whole beats, 2 for half beats. NULL means 1, so patterns stored before this
+// step keep their meaning. The column is added only when missing.
+func migrateUserBpmSteps(tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM pragma_table_info('user_bpms') WHERE name = 'steps_per_beat'").Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := tx.Exec("ALTER TABLE user_bpms ADD COLUMN steps_per_beat INTEGER CHECK (steps_per_beat IS NULL OR steps_per_beat IN (1, 2))")
+	return err
 }
 
 // migrateSkipEvents (#250) adds the skips the client reports with

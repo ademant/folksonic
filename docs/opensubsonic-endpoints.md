@@ -94,7 +94,7 @@ make no Last.fm or other external lookups.
 - `setRating` (0 removes the rating; songs only, so id must be a song)
 
 **Personal BPM** (one per user and song, separate from the library tempo)
-- `setUserBpm` (20 to 300, or 0 removes it; optional deviation from 0 to 300 stores the spread of the taps, an omitted value clears it; optional tap pattern beatsPerBar, tapped, positions and positionDeviations, see the tinysonicUserBpmPattern extension; songs only, so id must be a song)
+- `setUserBpm` (20 to 300, or 0 removes it; optional deviation from 0 to 300 stores the spread of the taps, an omitted value clears it; optional tap pattern beatsPerBar, tapped, positions and positionDeviations, and from version 2 stepsPerBeat, see the tinysonicUserBpmPattern extension; songs only, so id must be a song)
 
 **Bookmarks** (one per user and song)
 - `getBookmarks`, `createBookmark`, `deleteBookmark`
@@ -199,11 +199,11 @@ Advertised by `getOpenSubsonicExtensions`; details in the README.
 | `userRating` (songs) | The caller's own star rating, 1 to 5, set with `setRating`. Absent when unrated. It is personal and not shared; it is not the dancing shoes value, which stays on DanceBrainz. |
 | `userBpm` (songs) | The caller's own tapped tempo, 20 to 300, set with `setUserBpm`. Absent when none is stored. It is personal and not shared; the library's `bpm` still comes from tags and analysis. |
 | `userBpmDeviation` (songs) | The spread of the taps behind `userBpm`, in BPM, set with `setUserBpm?deviation=`. Absent when no spread was stored. It is personal and not shared; kept in minimal mode. |
-| `userBpmPattern` (songs) | The bar shape of the taps behind `userBpm`, set with `setUserBpm` and the four pattern parameters together: `beatsPerBar` (2 to 12), `tapped` (ascending beats, starting with 1), `positions` and `positionDeviations` (one each per tapped beat after the first). Absent when none is stored. It is personal and not shared; kept in minimal mode. |
+| `userBpmPattern` (songs) | The bar shape of the taps behind `userBpm`, set with `setUserBpm` and the four pattern parameters together: `beatsPerBar` (2 to 12), `tapped` (ascending steps, starting with 1), `positions` and `positionDeviations` (one each per tapped step after the first). With `stepsPerBeat` 2 it also carries `stepsPerBeat`: 2. Absent when none is stored. It is personal and not shared; kept in minimal mode. |
 | `tinysonicMeter` v1 | `tinysonicMeter` on songs: the text of the `METER` / `TIME_SIGNATURE` / `TIMESIGNATURE` tag, e.g. `3/4`. Kept in minimal mode. |
 | `tinysonicTempo` v1 | `tinysonicTempo` on songs, each key only when known: `confidence` (0–1, of a calculated `bpm`), `barsPerMin`, `barPulses`. Ignore unknown keys; new ones raise the version. Kept in minimal mode. |
 | `tinysonicSongTags` v1 | `tinysonicTags` on songs, when `song_tags` is configured. |
-| `tinysonicUserBpmPattern` v1 | `setUserBpm` takes the optional tap pattern (`beatsPerBar`, `tapped`, `positions`, `positionDeviations`) and songs carry it as `userBpmPattern`. |
+| `tinysonicUserBpmPattern` v1, v2 | `setUserBpm` takes the optional tap pattern (`beatsPerBar`, `tapped`, `positions`, `positionDeviations`) and songs carry it as `userBpmPattern`. Version 2 adds `stepsPerBeat` (1 or 2), so `tapped` can name half beats (#230). |
 | `tinysonicStreamUrl` v1 | `GET /api/stream-url?id=` (session or device grant) returns a signed `/rest/stream.view` link for one song, valid 2 hours. Accepted only on `stream` and `download`. |
 | `tinysonicRadio` v1 | `startRadio` and `getRadioSongs`: endless radio sessions that do not repeat a song until the pool is used up, and draw songs with recent skips less often. See *Vendor extensions* above for the types (#246). |
 | `tinysonicSkip` v1 | Endpoint `tinysonicSkip?id=&time=`: records that the caller skipped a song (`time` in ms, optional, as `scrobble` takes it). The client sends it in playlist mode only and decides what counts as a skip. A skip changes no play count. Songs carry the caller's `tinysonicSkipCount`. Endless selection (#246) weights songs by their recent skip rate (90 days, all-time plays). |
