@@ -286,11 +286,11 @@ func (ix *soundIndex) near(seed *sound, jitter float64) []match {
 
 // spreadArtists takes count songs with at most similarPerArtist of an artist,
 // then fills up with the best of the rest.
-func spreadArtists(list []match, count int) []match {
+func spreadArtists(list []match, count int64) []match {
 	var out, rest []match
 	per := map[string]int{}
 	for _, m := range list {
-		if len(out) == count {
+		if int64(len(out)) == count {
 			return out
 		}
 		if per[m.song.artistID] >= similarPerArtist && !m.song.various {
@@ -300,7 +300,7 @@ func spreadArtists(list []match, count int) []match {
 		per[m.song.artistID]++
 		out = append(out, m)
 	}
-	return append(out, rest[:min(len(rest), count-len(out))]...)
+	return append(out, rest[:min(int64(len(rest)), count-int64(len(out)))]...)
 }
 
 func matchIDs(list []match) []string {
@@ -322,7 +322,7 @@ func (s *State) repoSongsInOrder(ctx context.Context, ids []string) ([]models.So
 
 // similarTo finds up to count songs like seed. Without anything known about its
 // sound these are the other songs of its album, then of its artist.
-func (s *State) similarTo(ctx context.Context, seed *models.Song, count int) ([]models.Song, error) {
+func (s *State) similarTo(ctx context.Context, seed *models.Song, count int64) ([]models.Song, error) {
 	ix, err := s.loadSounds(ctx)
 	if err != nil {
 		return nil, err
@@ -340,27 +340,27 @@ func (s *State) similarTo(ctx context.Context, seed *models.Song, count int) ([]
 // (sonicSimilarity). Unlike getSimilarSongs it neither varies nor spreads them, as
 // the numbers are the answer.
 func (s *State) GetSonicSimilarTracks(w http.ResponseWriter, r *http.Request) {
-	count := int(clamp(intParam(r, "count", 10), 1, 500))
+	count := clamp(intParam(r, "count", 10), 1, 500)
 	s.sonicMatches(w, r, []string{"id"}, func(ix *soundIndex, seeds []*sound) []match {
 		if !seeds[0].known() {
 			return nil
 		}
 		list := ix.near(seeds[0], 0)
-		return list[:min(count, len(list))]
+		return list[:min(count, int64(len(list)))]
 	})
 }
 
 // FindSonicPath leads from one song to another: each step is a song that lies on
 // the way, near both and as far along as its place in the path.
 func (s *State) FindSonicPath(w http.ResponseWriter, r *http.Request) {
-	count := int(clamp(intParam(r, "count", 25), 2, 500))
+	count := clamp(intParam(r, "count", 25), 2, 500)
 	s.sonicMatches(w, r, []string{"startSongId", "endSongId"}, func(ix *soundIndex, seeds []*sound) []match {
 		return ix.path(seeds[0], seeds[1], count)
 	})
 }
 
 // path has the start first and the end last, and the similarity to the start.
-func (ix *soundIndex) path(from, to *sound, count int) []match {
+func (ix *soundIndex) path(from, to *sound, count int64) []match {
 	out := []match{{from, 0}}
 	if from.id == to.id {
 		return out
@@ -381,7 +381,7 @@ func (ix *soundIndex) path(from, to *sound, count int) []match {
 			}
 		}
 	}
-	for i := 1; i < count-1 && len(stops) > 0; i++ {
+	for i := int64(1); i < count-1 && len(stops) > 0; i++ {
 		want := float64(i) / float64(count-1)
 		best := 0
 		cost := func(s stop) float64 { return s.detour + maxPart*math.Abs(s.along-want) }
