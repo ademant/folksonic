@@ -29,6 +29,8 @@ func (s *State) GetOpenSubsonicExtensions(w http.ResponseWriter, r *http.Request
 	list = append(list, J{"name": "tinysonicStreamUrl", "versions": []int{1}})
 	// Vendor extension: setUserBpm takes a tap pattern and songs carry it as userBpmPattern (#228).
 	list = append(list, J{"name": "tinysonicUserBpmPattern", "versions": []int{1}})
+	// Vendor extension: tinysonicSkip reports a skip; songs carry tinysonicSkipCount (#250).
+	list = append(list, J{"name": "tinysonicSkip", "versions": []int{1}})
 	if s.transcodeEnabled {
 		// stream takes timeOffset and serves transcodes, see transcode.go (#245).
 		list = append(list, J{"name": "transcodeOffset", "versions": []int{1}})

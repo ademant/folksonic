@@ -186,6 +186,7 @@ func (st *State) songToChild(s models.Song, plays playStats) J {
 	}
 	p := plays[s.ID]
 	out["playCount"] = p.Count
+	out["tinysonicSkipCount"] = p.Skips // vendor extension tinysonicSkip, see skips.go (#250)
 	if p.Count > 0 {
 		out["played"] = time.UnixMilli(p.LastMs).UTC().Format("2006-01-02T15:04:05Z")
 	}
