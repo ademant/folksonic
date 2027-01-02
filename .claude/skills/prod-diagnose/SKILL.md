@@ -15,7 +15,7 @@ Work from evidence: find the requests in the logs, reconstruct the timeline, the
 |---|---|---|
 | Service log | `sudo journalctl -u tinysonic --since "-1h" --no-pager -o short-iso` | every request: method, path, status, bytes, duration; startup; scan summary. Lines carry no time of their own under systemd, so use `-o short-iso` (not `-o cat`) when times matter |
 | Problems only | `sudo journalctl -u tinysonic --since "-1d" --no-pager -p warning` | warnings and errors (journal priority is set per line) |
-| Apache access log | `sudo grep folksonic /var/log/apache2/access.log \| tail -n 50` | client IP, **user agent** (browser vs app, e.g. `okhttp` = Android), full query string |
+| Apache access log | `sudo grep folksonic /var/log/apache2/access.log \| tail -n 50` | client IP, **user agent** (browser vs app, e.g. `okhttp` = Android), query string. Queries with credentials (`apiKey`, `u`/`p`, `t`/`s`, `token`, `sig`) are logged as `?[masked]`. Rotated daily: older days are in `access.log.1` and `access.log.*.gz` (`zgrep`) |
 | Accounts/invites | `cd / && sudo -u tinysonic /usr/local/bin/tinysonic user list\|invite list -c /etc/tinysonic/tinysonic.toml 2>/dev/null` | states, who used which invite |
 | Database (read-only) | see below | anything else |
 
@@ -27,14 +27,17 @@ sudo -u tinysonic python3 -c "
 import sqlite3; c=sqlite3.connect('file:/var/lib/tinysonic/tinysonic.db?mode=ro', uri=True)
 print(c.execute('select count(*) from songs').fetchone())"
 ```
+Files the scanner could not index are in the `scan_failures` table (`path`, `reason`, `failed_at`); look there first when tracks are missing (#219).
+
 Check column names with `pragma table_info(<table>)` first; the schema changes between versions. Never write to the production database by hand.
 
 ## Reading the logs
 
-- **Subsonic endpoints (`/rest/*`) answer HTTP 200 even when authentication fails.** The error is inside the JSON body (`"status":"failed"`, code 40). Since #57 the request line ends with `err=<code>` for such answers, and with `client=<c>` and `user=<name>` when known, so the service log alone shows which app and account made a request. In logs from before #57, compare the body size to a known-good and a known-unauthenticated response, or match times against the Apache log for the user agent.
-- **`/api/*` uses real status codes.** 401 = not signed in or token invalid/used; 403 = forbidden or invalid invite; 409 = name taken.
+- **Subsonic endpoints (`/rest/*`) answer HTTP 200 even when authentication fails.** The error is inside the JSON body (`"status":"failed"`). Code 40 = refused credential, 41 = token auth (`t`/`s`) not supported, 42 = password sign-in is off (`legacy_password_auth = false` here, so the app needs an API key), 43 = API key sent together with `u`/`p`/`t`/`s`. Since #57 the request line ends with `err=<code>` for such answers, and with `client=<c>` and `user=<name>` when known, so the service log alone shows which app and account made a request. In logs from before #57, compare the body size to a known-good and a known-unauthenticated response, or match times against the Apache log for the user agent.
+- **`/api/*` uses real status codes.** 401 = not signed in or token invalid/used; 403 = forbidden or invalid invite; 409 = name taken. The body is `{"error": code, "message": text}`; the codes are in the README under *Refusal codes*.
 - **~200 ms on a 401/403** is the deliberate delay on failed sign-in or invalid invite/pairing codes, i.e. a rejected credential rather than a server error.
-- **Pairing flow**: browser `POST /api/pair/qr` → app `POST /api/pair/complete` (200 = key issued) → app's first `/rest/ping?apiKey=…`. Tokens are single use, so a second `pair/complete` with the same token is a 401 by design (DanceSonic has sent duplicates).
+- **Pairing flow, app with a device key**: browser `POST /api/pair/qr` → app `POST /api/pair/start` → browser polls `GET /api/pair/pending` → both sides confirm the same six-digit code, in any order (browser `POST /api/pair/pending/{id}/confirm`, app `POST /api/pair/confirm`). A pairing that hangs usually lacks one of the two confirmations. The QR code is valid for 15 minutes.
+- **Pairing flow, older app (API key)**: browser `POST /api/pair/qr` → app `POST /api/pair/complete` (200 = key issued) → app's first `/rest/ping?apiKey=…`. It is refused for a QR code that a device has already scanned. Tokens are single use, so a second `pair/complete` with the same token is a 401 by design (DanceSonic has sent duplicates).
 - **Registration flow**: `register/passkey/begin` → `finish` (201 = account created) → `passkey/login/*`.
 
 Build a small table of time / client / request / result for the user. It makes the story obvious and separates server bugs from client behaviour or user error.
