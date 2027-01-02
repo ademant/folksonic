@@ -23,6 +23,8 @@ A route without one of those auth calls is a bug unless it is deliberately publi
 - Mind Subsonic clients that send `GET` and `POST`, and `.view` suffixes: the registration already covers them.
 - `register` and `registerRaw` go through `followMerged` (`internal/server/merge.go`): a request for a merged song's old ID gets the song that was kept. `/api` routes that take song IDs do not get this.
 - Keep counts from the request `int64`: CodeQL reports `int(…)` around `clamp(intParam(r, "count", 50), 1, 500)`.
+- A Subsonic endpoint that changes state goes into `restMutations` in `internal/server/methods.go`, so it refuses `HEAD` (#192). A new whole-number parameter goes into `numericParams` there, so a bad value is error 10 instead of a silent default (#190).
+- Browser clients on another origin: a new HTTP method, request header or response header they need must be in `corsMethods` or `corsRequestHeaders` (`internal/server/server.go`) or `exposedHeaders` (`paging.go`) (#220).
 - Errors you return need a Subsonic code or an HTTP status that is documented.
 - For a new refusal code (a credential or a grant that is refused), add a `users.Code…` constant in `internal/users/tokens.go`, a message in `refusalMessages` in `internal/server/refusal.go`, and a line in the README's *Refusal codes* table. Log refusals with `s.logRefused`, not with ad-hoc log lines.
 
@@ -33,7 +35,7 @@ A vendor or OpenSubsonic extension goes into `baseOpenSubsonicExtensions` in `in
 ## 4. Docs, in the same change
 
 - Subsonic endpoint: add it to `## Implemented` in `docs/opensubsonic-endpoints.md` (plain text for parameter words, see `ship-change`), and update the count in that heading and the README's *Supported endpoints* count.
-- `/api` route: add a path entry to `docs/openapi.yaml`. `TestOpenAPIDocumentsEveryAPIRoute` fails without it. Include the auth (`bearerAuth` or `security: []` for public), request and response shapes, and the status codes.
+- `/api` route: add a path entry to `docs/openapi.yaml`. `TestOpenAPIDocumentsEveryAPIRoute` fails without it, and other tests in `apidocs_test.go` check that the documented security matches the handler, that errors use the error schema and that every `$ref` resolves. Include the auth (`bearerAuth` or `security: []` for public), request and response shapes, and the status codes.
 - README: the section for the feature, and the *How auth works* list if the route accepts a new credential.
 
 ## 5. Tests
@@ -47,7 +49,7 @@ A vendor or OpenSubsonic extension goes into `baseOpenSubsonicExtensions` in `in
 
 A new table that holds personal data by song ID (stars, plays, bookmarks …) must also be added to `mergeOne` in `internal/scanner/merge.go`; otherwise that data is lost when duplicates are merged.
 
-If the endpoint needs a table or a column, follow `internal/db/version.go`: add a numbered step to the `migrations` slice, make it idempotent (`CREATE TABLE IF NOT EXISTS`), and run the migration tests. Changing an existing `CREATE` statement alone does not reach existing databases.
+If the endpoint needs a table or a column, follow `internal/db/version.go`: add a step at the end of the `migrations` slice (never change or reorder one that has shipped), make it idempotent (`CREATE TABLE IF NOT EXISTS`; for a column, check `pragma_table_info` before `ALTER TABLE`, as `migrateUserBpmDeviations` does), and run the migration tests. Changing an existing `CREATE` statement alone does not reach existing databases.
 
 ## 7. Check
 

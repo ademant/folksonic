@@ -29,7 +29,7 @@ Record the user's decisions in the issue body. If the user only asked for the is
 - Read the current code first; files change between sessions (other branches get merged).
 - Run `git status` before starting. Uncommitted changes that predate the task are common; they are not yours to commit. Leave them out, and never use `git add -A` or `git add .`.
 - For a bug fix, write the regression test from the real failing path and **show it fails without the fix** (temporarily restore the old file, run the test, restore the fix). Quote the failure; it proves the test catches the bug.
-- Schema changes need an idempotent step in `migrate()`; think about how long it takes on the production database (5k+ songs, FTS triggers).
+- Schema changes need a new idempotent step at the end of the `migrations` slice in `internal/db/version.go` (not in `migrate()` or `migrateLegacy`, which only hold the older history); think about how long it takes on the production database (5k+ songs, FTS triggers).
 - Update README (and CLAUDE.md layout table if files moved) in the same change.
 - New `/api` routes, Subsonic endpoints and refusal codes have their own checklist: see the `add-endpoint` skill.
 
@@ -73,7 +73,7 @@ gh pr create --repo ademant/folksonic --base main --head <branch> --title "…" 
 ```
 The Testing section lists what was run and what was not. End the body with the PR attribution line from the current system reminder.
 
-Opening the PR is not the end: wait for CI and read the result.
+GitHub runs `make check` and CodeQL on the pull request (about 3 minutes). Opening the PR is not the end: wait for CI and read the result.
 ```bash
 gh pr checks <PR> --repo ademant/folksonic
 gh api repos/ademant/folksonic/actions/jobs/<id>/logs | grep -E 'FAIL|_test.go'                        # "check" failed

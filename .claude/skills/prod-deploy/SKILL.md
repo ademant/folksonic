@@ -13,13 +13,14 @@ Production runs on the host `nextcloud-ubuntu-4gb-hel1-13`, next to Nextcloud an
 |---|---|
 | Binary / previous binary | `/usr/local/bin/tinysonic`, `/usr/local/bin/tinysonic.prev` |
 | Config | `/etc/tinysonic/tinysonic.toml` (root:tinysonic 0640) — `127.0.0.1:4534`, `base_path = "/folksonic"`, music in `/srv/music` |
-| State, DB, backups | `/var/lib/tinysonic/` (`tinysonic.db`, `covers/`, `backup-*/`) |
-| systemd | `tinysonic.service` + drop-in `tinysonic.service.d/music.conf` (`SupplementaryGroups=music`, needed to read `/srv/music`) |
+| State, DB, backups | `/var/lib/tinysonic/` (`tinysonic.db`, `covers/`, `backup-*/`, `device-code.key`). The key file is left out of the backups on purpose; losing it only cancels pending device grants |
+| systemd | `tinysonic.service` + drop-ins in `tinysonic.service.d/`: `music.conf` (`SupplementaryGroups=music`, needed to read `/srv/music`), `memory.conf` (`GOMEMLIMIT=400MiB`), `oom.conf` (`OOMPolicy=continue`). `tinysonic-watch.timer` (since 2027-01-01) with a drop-in `tinysonic-watch.service.d/user.conf` that runs it as `tinysonic`, because the shipped `DynamicUser=yes` cannot reach D-Bus (#255) |
+| Analysis limits | `[analysis.tools.folksentia]` has `memory_limit = "1G"` (since 2027-01-01, #252). folksentia peaks at ~860 MB for a 6-minute track and grows with length, so longer tracks fail under the limit and go through offline analysis; `GOMEMLIMIT` does not cover it |
 | Proxy | Apache, `/etc/apache2/sites-enabled/000-default-le-ssl.conf`, `ProxyPass /folksonic http://127.0.0.1:4534/folksonic flushpackets=on`, plus a `<Location /folksonic>` block with `AddOutputFilterByType DEFLATE` for JSON and text types (gzip; it replaces the global type list for that path, so it must list text/html etc. too). The same vhost serves Nextcloud and `/navidrome` (port 4533) |
 
 Never restart Apache for a tinysonic deploy; if the vhost ever needs editing, back it up, run `apache2ctl configtest` and `systemctl reload apache2`.
 
-**The relay needs its own proxy line (#161).** The vhost must carry `ProxyPass /folksonic/api/relay/connect http://127.0.0.1:4534/folksonic/api/relay/connect upgrade=websocket` (plus its `ProxyPassReverse`) **above** the general `ProxyPass /folksonic` line, as in `deploy/apache-subpath.conf`. Without it every relay connect gets HTTP 400, and DanceSonic Studio retries with backoff. Install it with `make apache HOST=<host>` (#161). The target stages `deploy/apache-subpath.conf` and runs `remote.sh apache` on the host. That adds the two relay lines above the single `ProxyPass /folksonic` line of the HTTPS vhost, keeps a timestamped backup, enables `proxy_wstunnel`, runs `apache2ctl configtest`, and reloads. It restores the backup if configtest fails, and a second run changes nothing. The vhost defaults to `/etc/apache2/sites-enabled/000-default-le-ssl.conf`; override it with `APACHE_VHOST=…`. If the vhost has zero or several `ProxyPass /folksonic` lines, the target stops and the lines have to go in by hand.
+**The relay needs its own proxy line (#161).** The vhost must carry `ProxyPass /folksonic/api/relay/connect http://127.0.0.1:4534/folksonic/api/relay/connect upgrade=websocket` (plus its `ProxyPassReverse`) **above** the general `ProxyPass /folksonic` line, as in `deploy/apache-subpath.conf`. Without it every relay connect gets HTTP 400, and DanceSonic Studio retries with backoff. It is installed on this host (since 2026-11-22); if it ever goes missing, reinstall it with `make apache HOST=<host>` (#161). The target stages `deploy/apache-subpath.conf` and runs `remote.sh apache` on the host. That adds the two relay lines above the single `ProxyPass /folksonic` line of the HTTPS vhost, keeps a timestamped backup, enables `proxy_wstunnel`, runs `apache2ctl configtest`, and reloads. It restores the backup if configtest fails, and a second run changes nothing. The vhost defaults to `/etc/apache2/sites-enabled/000-default-le-ssl.conf`; override it with `APACHE_VHOST=…`. If the vhost has zero or several `ProxyPass /folksonic` lines, the target stops and the lines have to go in by hand.
 
 ## Steps
 
@@ -70,9 +71,9 @@ Never restart Apache for a tinysonic deploy; if the vhost ever needs editing, ba
 
 7. **Verify:** `RESTARTS_BEFORE=<NRestarts before the deploy> .claude/skills/prod-deploy/scripts/verify.sh` — all five URLs should be 200 (`/navidrome/app/` included, to show Navidrome is unaffected), the log should show `listening on` and `scan complete` without errors, the accounts should be unchanged, and the script should exit 0. It exits 1 when the service restarted since the deploy or the last result is not `success`. Read `NRestarts` before the deploy with `systemctl show tinysonic -p NRestarts --value`.
 
-   If the deploy starts background analysis jobs, check again 30–60 minutes later: `systemctl show tinysonic -p NRestarts,Result --value`, the journal for `oom-kill`, and the `tinysonic-watch` lines (`journalctl -t tinysonic-watch`). The watcher timer (`deploy/tinysonic-watch.timer`) reports restarts and OOM kills every 10 minutes; check that it is active with `systemctl list-timers tinysonic-watch.timer`.
+   If the deploy starts background analysis jobs, check again 30–60 minutes later: `systemctl show tinysonic -p NRestarts,Result --value`, the journal for `oom-kill`, and the `tinysonic-watch` lines (`journalctl -t tinysonic-watch`). The watcher timer (`deploy/tinysonic-watch.timer`) reports restarts and result changes every 10 minutes; it has been installed on this host since 2027-01-01. Check that it is active with `systemctl list-timers tinysonic-watch.timer` and that its last run succeeded with `systemctl show tinysonic-watch.service -p Result`.
 
-8. **Report** what was deployed (commit), downtime, the backup directory, and anything not verified. Old `backup-*` directories are kept; mention them occasionally so the user can prune.
+8. **Report** what was deployed (commit), downtime, the backup directory, and anything not verified. Old `backup-*` directories are kept (about 70 MB each, on a disk with little free space); check `df -h /` and mention them so the user can prune. Until #256 prunes them automatically, remove old ones only after the user confirms the list, and keep at least the newest three (on 2027-01-01 six were removed, leaving three).
 
 ## Notes for #301 to #306
 
@@ -116,3 +117,5 @@ Restoring the database discards accounts, invites, playlists and stars created s
 ## Known noise
 
 Before #59, every start and CLI call warned that the config "holds a password" and is readable by others. It was a false positive (no password in the file; 0640 root:tinysonic is intended). Since #59 the warning appears only when the config holds `password` or `oidc.client_secret`.
+
+On the copy that `copy-instance.sh` starts, two warnings are expected and harmless, because it listens on `127.0.0.1` without a proxy: `require_https is on but trusted_proxies is empty` and `passkeys disabled: … 'RPID' is not a valid domain string`. Production lists `trusted_proxies` and has a real domain.
